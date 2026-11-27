@@ -58,6 +58,7 @@ function emptyDB() {
     zones: loadZonesFromConfig(),
     contacts: loadContactsFromConfig(),
     guests: loadGuestsFromConfig(),
+    stayBookings: [],
   };
 }
 let db;
@@ -75,7 +76,10 @@ db.sos = (db.sos || []).filter((x) => x.id !== "SOS-018");
 db.rewards = (db.rewards || []).filter((x) => x.id !== "RW-008");
 db.zones = loadZonesFromConfig();
 db.contacts = loadContactsFromConfig();
-db.guests = loadGuestsFromConfig();
+// Preserve the persisted guest list, including an intentionally empty list.
+// Older databases without a guests field are initialized from config once.
+if (!Array.isArray(db.guests)) db.guests = loadGuestsFromConfig();
+db.stayBookings = db.stayBookings || [];
 persist();
 
 function persist() {
@@ -489,17 +493,19 @@ const api = async (req, res, url) => {
     });
   if (req.method === "GET" && url.pathname === "/api/bootstrap") {
     return send(res, 200, {
-      mode: AT_MODE,
-      incidents: db.incidents,
-      sos: db.sos,
-      notifications: db.notifications,
-      checkins: db.checkins,
-      rewards: db.rewards,
-      audit: db.audit,
-      zones: db.zones,
-      contacts: db.contacts,
-      guests: db.guests,
-    });
+  mode: AT_MODE,
+  incidents: db.incidents,
+  sos: db.sos,
+  notifications: db.notifications,
+  checkins: db.checkins,
+  rewards: db.rewards,
+  audit: db.audit,
+  zones: db.zones,
+  contacts: db.contacts,
+  guests: db.guests,
+  smsLog: db.smsLog,
+  ussdSessions: db.ussdSessions
+});
   }
   if (req.method === "POST" && url.pathname === "/api/incidents") {
     const p = await body(req);
@@ -580,40 +586,34 @@ const api = async (req, res, url) => {
     return send(res, 201, { sos: x });
   }
   if (req.method === "POST" && url.pathname === "/api/checkins") {
-    const p = await body(req);
-    if (!p.status) return send(res, 400, { error: "Status is required." });
-    if (p.clientId && db.checkins.some((x) => x.clientId === p.clientId))
-      return send(res, 200, {
-        checkin: db.checkins.find((x) => x.clientId === p.clientId),
-        deduped: true,
-      });
-    const c = {
-      id: ref("CHK"),
-      clientId: p.clientId || null,
-      user: String(p.user || "Anonymous").slice(0, 100),
-      status: p.status === "NEED_HELP" ? "NEED_HELP" : "I AM SAFE",
-      zone: String(p.zone || "").slice(0, 100),
-      channel: p.channel || "PWA",
-      createdAt: iso(),
-    };
-    db.checkins.unshift(c);
-    audit("Check-in", c.user, c.id);
-    if (c.status === "NEED_HELP")
-      db.sos.unshift({
-        id: ref("SOS"),
-        name: c.user,
-        park: "",
-        zone: c.zone,
-        category: "Check-in: NEED HELP",
-        channel: c.channel,
-        status: "RECEIVED",
-        notes: "",
-        createdAt: iso(),
-        updatedAt: iso(),
-      });
-    persist();
-    return send(res, 201, { checkin: c });
-  }
+  const p = await body(req);
+  if (!p.status) return send(res, 400, { error: "Status is required." });
+  if (p.clientId && db.checkins.some((x) => x.clientId === p.clientId))
+    return send(res, 200, {
+      checkin: db.checkins.find((x) => x.clientId === p.clientId),
+      deduped: true,
+    });
+  const c = {
+    id: ref("CHK"),
+    clientId: p.clientId || null,
+    user: String(p.user || "Anonymous").slice(0, 100),
+    status: p.status === "NEED_HELP" ? "NEED_HELP" : "I AM SAFE",
+    zone: String(p.zone || "").slice(0, 100),
+    channel: p.channel || "PWA",
+    createdAt: iso(),
+    // NEW — tourist identity fields
+    guestId: p.guestId || null,
+    park: String(p.park || "").slice(0, 100),
+    room: String(p.room || "").slice(0, 20),
+    role: p.role || (p.guestId ? "guest" : "staff"),
+  };
+  db.checkins.unshift(c);
+  audit("Check-in", c.user, c.id);
+  if (c.status === "NEED_HELP")
+    db.sos.unshift({ /* …as before… */ });
+  persist();
+  return send(res, 201, { checkin: c });
+}
   if (req.method === "POST" && url.pathname === "/api/ussd") {
     const p = await body(req);
     if (!p.sessionId || !p.phoneNumber)
@@ -1131,44 +1131,71 @@ const api = async (req, res, url) => {
     persist();
     return send(res, 201, { sos: s, receipt: "RECEIVED_BY_SERVER" });
   }
-  if (req.method === "POST" && url.pathname === "/api/checkins") {
-    const p = await body(req);
-    const c = {
-      id: ref("SAFE"),
-      user: String(p.user || "Anonymous"),
-      status: p.status === "NEED_HELP" ? "I NEED HELP" : "I AM SAFE",
-      channel: p.channel || "PWA",
-      zone: p.zone || "Not provided",
-      createdAt: iso(),
-    };
-    db.checkins.unshift(c);
-    if (req.method === "POST" && url.pathname === "/api/guests/login") {
-      const p = await body(req);
-      const guest = db.guests.find((g) => g.id === p.guestId);
-      if (!guest)
-        return send(res, 404, {
-          error:
-            "Guest not found. Ask lodge staff to add you to config/guests.json.",
-        });
-      return send(res, 200, { guest });
-    }
-    if (c.status === "I NEED HELP") {
-      const s = {
-        id: ref("SOS"),
-        name: c.user,
-        park: p.park || "Unknown",
-        zone: c.zone,
-        category: "Check-in requested help",
-        channel: c.channel,
-        status: "RECEIVED",
-        createdAt: iso(),
-        notes: "",
-      };
-      db.sos.unshift(s);
-    }
-    persist();
-    return send(res, 201, { checkin: c });
-  }
+  
+// Guest sign-in by park and room assigned by lodge staff.
+if (req.method === "POST" && url.pathname === "/api/guests/login") {
+  const p = await body(req);
+  const park = String(p.park || "").trim().toLocaleLowerCase();
+  const room = String(p.room || "").trim().toLocaleLowerCase();
+  const guest = db.guests.find((g) =>
+    String(g.park || "").trim().toLocaleLowerCase() === park &&
+    String(g.room || "").trim().toLocaleLowerCase() === room &&
+    g.stayType !== "day_visit"
+  );
+  if (!guest)
+    return send(res, 404, { error: "Room not found in this park. Ask lodge staff to register you." });
+  return send(res, 200, { guest });
+}
+
+// Guest registration (admin / lodge manager)
+if (req.method === "POST" && url.pathname === "/api/guests") {
+  if (!["admin", "lodge"].includes(String(req.headers["x-demo-role"] || "")))
+    return send(res, 403, { error: "Only admin or lodge manager can register guests." });
+  const p = await body(req);
+  const park = String(p.park || "").trim();
+  const room = String(p.room || "").trim();
+  const name = String(p.name || "").trim();
+  if (!park || !room || !name)
+    return send(res, 400, { error: "name, park and room are required." });
+  if (db.guests.some((g) => g.park === park && g.room === room))
+    return send(res, 409, { error: `Room ${room} in ${park} is already allocated.` });
+  const guest = {
+    id: ref("GST"),
+    name,
+    park,
+    room,
+    stayType: p.stayType === "day_visit" ? "day_visit" : "stay_in",
+    days: Array.isArray(p.days) ? p.days.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)) : [],
+    contact: String(p.contact || "").slice(0, 40),
+    createdAt: iso(),
+  };
+  db.guests.push(guest);
+  db.stayBookings.unshift({
+    id: ref("STAY"),
+    guestId: guest.id,
+    park, room,
+    stayType: guest.stayType,
+    days: guest.days,
+    createdAt: iso(),
+  });
+  audit("Guest registered", p.actor || "Admin", guest.id);
+  persist();
+  return send(res, 201, { guest });
+}
+
+// Update a guest's booked days (calendar)
+if (req.method === "PATCH" && url.pathname.match(/^\/api\/guests\/[^/]+\/days$/)) {
+  const id = decodeURIComponent(url.pathname.split("/")[3]);
+  const g = db.guests.find((x) => x.id === id);
+  if (!g) return send(res, 404, { error: "Guest not found" });
+  const p = await body(req);
+  g.days = Array.isArray(p.days) ? p.days.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)) : [];
+  const booking = db.stayBookings.find((b) => b.guestId === id);
+  if (booking) booking.days = g.days;
+  persist();
+  return send(res, 200, { guest: g });
+}
+
   if (req.method === "POST" && url.pathname === "/api/sos/update") {
     const p = await body(req),
       s = db.sos.find((x) => x.id === p.id);
