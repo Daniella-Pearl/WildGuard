@@ -129,3 +129,5 @@ body.deaf-visual .badge.ESCALATED { font-weight: 800; letter-spacing: .6px; }
 .zone-risk-item { display:grid; gap:3px; padding:11px 13px; border-left:4px solid #c0392b; border-radius:6px; background:#fff2f0; color:#77231e; }
 .zone-risk-item span { color:#5f4542; font-size:12px; }
 .zone-risk-clear { padding:10px 12px; border-radius:6px; background:#eef3ee; color:#4e6256; }
+.ussd-activity-table { min-width:1050px; }
+.ussd-response-tag { display:block; max-width:360px; white-space:normal; line-height:1.5; color:var(--ink); }

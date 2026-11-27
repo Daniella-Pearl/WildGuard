@@ -115,6 +115,7 @@ async function refresh() {
       zones: [],
       contacts: [],
       guests: [],
+      ussdActivity: [],
       smsLog: [],
       ussdSessions: [],
     };
@@ -127,7 +128,7 @@ async function pollDashboardLivePanels() {
   const watchDeafAlerts = isGuest() && localStorage.wgDeafMode === "true";
   if (
     dashboardPollInFlight || !navigator.onLine || document.hidden ||
-    (state.page !== "Overview" && state.page !== "Check-in" && !watchDeafAlerts)
+    (state.page !== "Overview" && state.page !== "Check-in" && state.page !== "Messages" && !watchDeafAlerts)
   ) return;
   dashboardPollInFlight = true;
   try {
@@ -151,6 +152,12 @@ async function pollDashboardLivePanels() {
       if (summary) summary.innerHTML = accountability.summary;
       if (rows) rows.innerHTML = accountability.tableRows;
       if (empty) empty.hidden = accountability.guestsCount > 0;
+    }
+    if (state.page === "Messages") {
+      const activity = $("#ussd-activity-table");
+      if (activity) activity.innerHTML = ussdActivityTable(
+        latest.ussdActivity || [], latest.checkins || [], latest.sos || [], latest.incidents || [],
+      );
     }
     if (watchDeafAlerts) checkDeafAlerts();
   } catch {
@@ -1123,7 +1130,6 @@ function messagesPage() {
     (n) => ["SMS", "VOICE"].includes(n.channel) || n.status === "SIMULATED",
   );
   const inbound = data().smsLog || [];
-  const ussd = data().ussdSessions || [];
   return `${pageHead("Messages", "Records received through Africa’s Talking. Read-only — this is an audit view of what the provider actually returned.")}
   <div class="offline-banner"><strong>Simulator vs. live:</strong> entries marked <b>Simulator</b> are local records; no real handset traffic is shown here. Live SMS/Voice records appear only after a real provider response.</div>
   <article class="card"><div class="card-title">Outbound (SMS + Voice)</div>
@@ -1132,9 +1138,40 @@ function messagesPage() {
   <article class="card" style="margin-top:14px"><div class="card-title">Inbound SMS</div>
     ${inbound.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>From</th><th>Message</th><th>Received</th></tr></thead><tbody>${inbound.map((s) => `<tr><td>${esc(s.from)}</td><td>${esc(s.text)}</td><td>${new Date(s.at).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty">No inbound SMS.</div>'}
   </article>
-  <article class="card" style="margin-top:14px"><div class="card-title">USSD sessions</div>
-    ${ussd.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Session</th><th>Phone</th><th>Step</th><th>Started</th></tr></thead><tbody>${ussd.map((u) => `<tr><td>${esc(u.sessionId.slice(0, 8))}…</td><td>${esc(u.phoneNumber)}</td><td>${esc(u.step)}</td><td>${new Date(u.createdAt).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty">No USSD sessions recorded.</div>'}
+  <article class="card" style="margin-top:14px"><div class="card-head"><div><div class="card-title">USSD activity and guest feedback</div><div class="card-sub">Each row shows what the person entered, WildGuard’s exact reply, and whether a record was saved. This table refreshes automatically.</div></div></div>
+    <div id="ussd-activity-table">${ussdActivityTable(data().ussdActivity || [], data().checkins || [], data().sos || [], data().incidents || [])}</div>
   </article>`;
+}
+
+function ussdActivityTable(activity, checkins, sos, incidents) {
+  const rows = [...(activity || [])];
+  const loggedRecords = new Set(rows.map((item) => item.recordId).filter(Boolean));
+  const savedRecords = [
+    ...(checkins || []).filter((item) => item.channel === "USSD").map((item) => ({
+      id: `saved-checkin-${item.id}`, recordId: item.id, sessionId: "", phoneNumber: item.user,
+      source: "Saved USSD record", stage: "Guest check-in", input: item.room ? `Room ${item.room}` : "SAFE check-in",
+      response: "SAFE check-in saved to WildGuard. The original callback reply was not archived.",
+      outcome: `${item.status} · ${item.id}`, createdAt: item.createdAt,
+    })),
+    ...(sos || []).filter((item) => item.channel === "USSD").map((item) => ({
+      id: `saved-sos-${item.id}`, recordId: item.id, sessionId: "", phoneNumber: item.name,
+      source: "Saved USSD record", stage: "SOS request", input: item.room ? `Room ${item.room}` : item.category,
+      response: "SOS request saved to WildGuard. The original callback reply was not archived.",
+      outcome: `${item.status} · ${item.id}`, createdAt: item.createdAt,
+    })),
+    ...(incidents || []).filter((item) => item.channel === "USSD").map((item) => ({
+      id: `saved-incident-${item.id}`, recordId: item.id, sessionId: "", phoneNumber: item.reporter,
+      source: "Saved USSD record", stage: "Incident report", input: `${item.type} · ${item.zone || item.park || "location not set"}`,
+      response: "Incident report saved and queued for verification. The original callback reply was not archived.",
+      outcome: `${item.status} · ${item.id}`, createdAt: item.createdAt,
+    })),
+  ].filter((item) => !loggedRecords.has(item.recordId));
+  rows.push(...savedRecords);
+  rows.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  const visibleRows = rows.slice(0, 100);
+  return visibleRows.length
+    ? `<div class="table-wrap"><table class="table ussd-activity-table"><thead><tr><th>Time</th><th>Source / step</th><th>Phone / guest</th><th>Input</th><th>WildGuard reply</th><th>Recorded outcome</th></tr></thead><tbody>${visibleRows.map((item) => `<tr><td>${new Date(item.createdAt).toLocaleString()}</td><td>${esc(item.source || "Africa’s Talking")}<div class="small-muted">${esc(item.stage || "")}</div></td><td>${esc(item.phoneNumber || "—")}</td><td>${esc(item.input || "—")}</td><td><span class="ussd-response-tag">${esc(item.response || "—").replaceAll("\n", "<br>")}</span></td><td>${esc(item.outcome || "—")}</td></tr>`).join("")}</tbody></table></div>`
+    : '<div class="empty">No USSD activity yet. When someone submits a menu choice, this table will show their input and the reply sent back. A completed SAFE check-in will say “SAFE check-in recorded” here.</div>';
 }
 
 function integrationPage() {

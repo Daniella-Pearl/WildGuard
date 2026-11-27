@@ -54,6 +54,7 @@ function emptyDB() {
     rewards: [],
     audit: [],
     ussdSessions: [],
+    ussdActivity: [],
     smsLog: [],
     zones: loadZonesFromConfig(),
     contacts: loadContactsFromConfig(),
@@ -81,6 +82,8 @@ db.contacts = loadContactsFromConfig();
 if (!Array.isArray(db.guests)) db.guests = loadGuestsFromConfig();
 db.stayBookings = db.stayBookings || [];
 db.doorKnocks = db.doorKnocks || [];
+db.ussdSessions = db.ussdSessions || [];
+db.ussdActivity = db.ussdActivity || [];
 
 persist();
 
@@ -413,7 +416,7 @@ function createIncident(p, channel = "PWA") {
 }
 const USSD_MENU =
   "CON Welcome to WildGuard Access\n1. Report Wildlife / Trail Hazard\n2. Tourist Safety Check-In / SOS\n3. Staff Incident & Guest Check\n4. Park Safety & Emergency Info";
-async function handleUssdCore({ sessionId, phoneNumber, text = "" }) {
+async function handleUssdCore({ sessionId, phoneNumber, text = "", source = "Africa's Talking" }) {
   if (!sessionId || !phoneNumber)
     throw new Error("sessionId and phoneNumber required.");
   let s = db.ussdSessions.find((x) => x.sessionId === sessionId);
@@ -423,6 +426,9 @@ async function handleUssdCore({ sessionId, phoneNumber, text = "" }) {
   }
   const parts = String(text).split("*").filter(Boolean);
   const last = parts.at(-1) || "";
+  const stage = s.step;
+  let recorded = "";
+  let recordId = "";
   let response = "CON Invalid choice. Please try again.";
   const parks = ["Queen Elizabeth National Park", "Murchison Falls National Park", "Bwindi Impenetrable National Park"];
   const zones = {
@@ -466,6 +472,8 @@ async function handleUssdCore({ sessionId, phoneNumber, text = "" }) {
     if (!last) end("A short description is required. Start again.");
     else {
       const incident = createIncident({ type: s.draft.type, park: s.draft.park, zone: s.draft.zone, severity: s.draft.severity, description: last, reporter: phoneNumber }, "USSD");
+      recorded = `Incident report created: ${incident.id}`;
+      recordId = incident.id;
       end(`Report logged as ${incident.id} and is pending verification. No airtime is transferred automatically.`);
     }
   } else if (s.step === "guest_language") {
@@ -488,10 +496,14 @@ async function handleUssdCore({ sessionId, phoneNumber, text = "" }) {
     if (s.draft.action === "SAFE") {
       const checkin = { id: ref("CHK"), user: guest?.name || (room ? `Room ${room}` : phoneNumber), status: "I AM SAFE", zone: "USSD Check-in", channel: "USSD", createdAt: iso(), role: "guest", guestId: guest?.id || null, park: guest?.park || "", room };
       db.checkins.unshift(checkin); audit("Check-in via USSD", checkin.user, checkin.id);
+      recorded = `SAFE check-in recorded: ${checkin.id}${room ? ` · Room ${room}` : ""}`;
+      recordId = checkin.id;
       end(`SAFE check-in recorded${room ? ` for Room ${room}` : ""}. Lodge dashboard updated.`);
     } else {
       const sos = { id: ref("SOS"), name: guest?.name || (room ? `Room ${room}` : phoneNumber), guestId: guest?.id || null, room, park: guest?.park || "Unknown", zone: guest?.lodgingZone || guest?.zone || "Unknown", category: s.draft.category || "Emergency SOS", channel: "USSD", status: "RECEIVED", notes: "", createdAt: iso(), updatedAt: iso() };
       db.sos.unshift(sos); audit("SOS via USSD", sos.name, sos.id);
+      recorded = `SOS request recorded: ${sos.id}${room ? ` · Room ${room}` : ""}`;
+      recordId = sos.id;
       end(`SOS ${sos.id} received for ${sos.name} and saved to the staff dashboard. If Deaf/HoH, stay somewhere safe; staff can follow up in person.`);
     }
   } else if (s.step === "staff_name") {
@@ -509,9 +521,13 @@ async function handleUssdCore({ sessionId, phoneNumber, text = "" }) {
       createDoorKnocksForIncident(incident);
       await notify(incident, incident.severity === "CRITICAL");
       audit("Incident verified via USSD", s.draft.staffName, incident.id);
+      recorded = `Incident verified: ${incident.id}`;
+      recordId = incident.id;
       end(`Incident ${incident.id} verified. Configured alerts and accessibility tasks have been updated.`);
     } else {
       incident.status = "RESOLVED"; incident.updatedAt = iso(); audit("Incident resolved via USSD", s.draft.staffName, incident.id);
+      recorded = `Incident resolved: ${incident.id}`;
+      recordId = incident.id;
       end(`Incident ${incident.id} marked resolved.`);
     }
   } else if (s.step === "staff_room") {
@@ -522,7 +538,7 @@ async function handleUssdCore({ sessionId, phoneNumber, text = "" }) {
     const task = db.doorKnocks.find((item) => item.id === s.draft.doorTaskId);
     const outcome = { "1": "COMPLETED", "2": "ESCALATED", "3": "ESCALATED" }[last];
     if (!task || !outcome) end("Invalid outcome. Start again.");
-    else { task.status = outcome; task.completedBy = s.draft.staffName; task.notes = last === "1" ? "Reached and safe" : last === "2" ? "Guest unavailable" : "Guest needs assistance"; task.completedAt = iso(); audit("Door-knock outcome via USSD", s.draft.staffName, task.id); end(`Room ${s.draft.room} door-knock recorded: ${task.notes}.`); }
+    else { task.status = outcome; task.completedBy = s.draft.staffName; task.notes = last === "1" ? "Reached and safe" : last === "2" ? "Guest unavailable" : "Guest needs assistance"; task.completedAt = iso(); audit("Door-knock outcome via USSD", s.draft.staffName, task.id); recorded = `Door-knock ${outcome.toLowerCase()}: ${task.id}`; recordId = task.id; end(`Room ${s.draft.room} door-knock recorded: ${task.notes}.`); }
   } else if (s.step === "info_park") {
     const park = parks[Number(last) - 1];
     if (!park) end("Invalid park. Start again.");
@@ -534,6 +550,19 @@ async function handleUssdCore({ sessionId, phoneNumber, text = "" }) {
     else end("Invalid information choice. Start again.");
   }
   if (response.startsWith("END")) db.ussdSessions = db.ussdSessions.filter((x) => x.sessionId !== sessionId);
+  db.ussdActivity.unshift({
+    id: crypto.randomUUID(),
+    sessionId,
+    phoneNumber: String(phoneNumber),
+    source,
+    stage,
+    input: last || "Start session",
+    response,
+    outcome: recorded || (response.startsWith("END") ? "Session ended · no record created on this step" : "Menu continued · awaiting next input"),
+    recordId,
+    createdAt: iso(),
+  });
+  db.ussdActivity = db.ussdActivity.slice(0, 500);
   persist();
   return { response };
 }
@@ -618,6 +647,7 @@ const api = async (req, res, url) => {
   guests: db.guests,
   smsLog: db.smsLog,
   ussdSessions: db.ussdSessions,
+  ussdActivity: db.ussdActivity || [],
   doorKnocks: db.doorKnocks || []
 });
   }
@@ -732,7 +762,7 @@ const api = async (req, res, url) => {
     const p = await body(req);
     if (!p.sessionId || !p.phoneNumber)
       return send(res, 400, { error: "sessionId and phoneNumber required." });
-    return send(res, 200, await handleUssdCore(p));
+    return send(res, 200, await handleUssdCore({ ...p, source: "Local simulator" }));
   }
   if (req.method === "POST" && url.pathname === "/api/sms/inbound") {
     const p = await body(req);
@@ -967,6 +997,8 @@ const api = async (req, res, url) => {
       zones: db.zones,
       contacts: db.contacts,
       mode: AT_MODE,
+      ussdSessions: db.ussdSessions,
+      ussdActivity: db.ussdActivity || [],
     });
   if (req.method === "GET" && url.pathname === "/api/incidents")
     return send(res, 200, db.incidents);
