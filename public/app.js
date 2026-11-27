@@ -53,8 +53,10 @@ let state = {
   data: null,
   page: "Overview",
   showSignIn: false,
-  role: localStorage.wgRole || null,
-  park: localStorage.wgPark || null,
+  authMode: "signin",
+  user: null,
+  role: null,
+  park: null,
   guestId: localStorage.wgGuestId || null,
   stayType: localStorage.wgStayType || null,
   filters: {},
@@ -99,6 +101,65 @@ function toast(msg) {
 function sayErr(e) {
   toast(e.message || "Something went wrong. Please try again.");
 }
+function disableNativeValidation(root = document) {
+  root.querySelectorAll("form").forEach((form) => { form.noValidate = true; });
+}
+function validateForm(form) {
+  form.querySelectorAll(".js-field-error").forEach((node) => node.remove());
+  form.querySelectorAll("[aria-invalid='true']").forEach((field) => field.removeAttribute("aria-invalid"));
+  form.querySelector(".js-form-errors")?.remove();
+  const errors = [];
+  for (const field of form.querySelectorAll("input, select, textarea")) {
+    if (field.disabled) continue;
+    const value = String(field.value || "").trim();
+    let message = "";
+    if (field.required && !value) message = "This field is required.";
+    else if (value && field.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) message = "Enter a valid email address.";
+    else if (value && field.minLength >= 0 && value.length < field.minLength) message = `Enter at least ${field.minLength} characters.`;
+    else if (value && field.maxLength >= 0 && value.length > field.maxLength) message = `Use no more than ${field.maxLength} characters.`;
+    else if (value && field.type === "number" && !Number.isFinite(Number(value))) message = "Enter a valid number.";
+    else if (value && field.min !== "" && Number(value) < Number(field.min)) message = `Enter a value of at least ${field.min}.`;
+    else if (value && field.max !== "" && Number(value) > Number(field.max)) message = `Enter a value no greater than ${field.max}.`;
+    else if (value && field.pattern && !(new RegExp(`^(?:${field.pattern})$`)).test(value)) message = "Use the requested format.";
+    if (!message) continue;
+    field.setAttribute("aria-invalid", "true");
+    const label = (field.id && form.querySelector(`label[for="${CSS.escape(field.id)}"]`)) || field.closest(".form-group")?.querySelector("label");
+    errors.push({ field, label: label?.textContent.replace(/\s*\*\s*$/, "").trim() || field.name || "Field", message });
+  }
+  if (!errors.length) return true;
+  const summary = document.createElement("div");
+  summary.className = "js-form-errors";
+  summary.setAttribute("role", "alert");
+  summary.setAttribute("aria-live", "polite");
+  summary.textContent = errors.length === 1
+    ? `${errors[0].label}: ${errors[0].message}`
+    : `Please correct ${errors.length} fields before continuing.`;
+  form.prepend(summary);
+  for (const { field, message } of errors) {
+    const error = document.createElement("span");
+    error.className = "js-field-error";
+    error.setAttribute("role", "alert");
+    error.textContent = message;
+    field.insertAdjacentElement("afterend", error);
+  }
+  errors[0].field.focus();
+  return false;
+}
+document.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+  if (!validateForm(form)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
+document.addEventListener("input", (event) => {
+  const field = event.target;
+  if (!(field instanceof HTMLElement) || !field.closest("form")) return;
+  field.removeAttribute("aria-invalid");
+  field.nextElementSibling?.classList.contains("js-field-error") && field.nextElementSibling.remove();
+  field.closest("form").querySelector(".js-form-errors")?.remove();
+});
 async function refresh() {
   try {
     state.data = await q("/api/bootstrap");
@@ -203,6 +264,7 @@ function navItems() {
 
 const allParks = () =>
   [...new Set([
+    ...(data().parks || []),
     ...(data().zones || []).map((z) => z.park),
     ...(data().guests || []).map((guest) => guest.park),
   ].filter(Boolean))].sort();
@@ -235,10 +297,12 @@ function layout() {
 
   if (!state.role) {
     $("#app").innerHTML = state.showSignIn ? loginScreen() : homeScreen();
+    disableNativeValidation($("#app"));
     return state.showSignIn ? wireLogin() : wireHome();
   }
   if (!state.park) {
     $("#app").innerHTML = parkPickerScreen();
+    disableNativeValidation($("#app"));
     return wireParkPicker();
   }
 
@@ -248,7 +312,7 @@ function layout() {
     ? `${esc(state.park)}`
     : `${esc(state.park || "All parks")}`;
   $("#app").innerHTML =
-    `<div class="shell"><aside class="sidebar"><a class="brand" href="#" data-action="home" aria-label="Return to WildGuard home"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></a><div class="nav-label">Workspace</div><nav class="nav">${nav.map((n) => `<button data-page="${n}" class="${n === state.page ? "active" : ""}" aria-label="${n}"><span class="ico">${icon[n] || "•"}</span>${n}</button>`).join("")}</nav><div class="side-bottom"><div class="nav-label">Context</div><div class="demo-tag">● ${esc(parkLabel)}<br>Role: ${esc(roleNames[state.role])}<br>AT mode: ${esc(String(data().mode || "simulator").toUpperCase())}</div></div></aside><main class="main"><header class="topbar"><div class="crumb">WildGuard <span style="color:#b0b9b2">/</span> ${esc(state.page)} <span style="color:#b0b9b2">/</span> ${esc(state.park)}</div><div class="top-actions"><span class="online"><i class="dot ${state.online ? "" : "off"}"></i>${state.online ? "Connected" : "Offline"}</span><button class="link-btn" data-action="switch-park">Change park</button><button class="link-btn" data-action="switch-role">Change role</button><span class="avatar" aria-hidden="true">${roleNames[state.role].slice(0, 1)}</span></div></header><section id="content" class="content"></section></main></div><div id="modal-root"></div>`;
+    `<div class="shell"><aside class="sidebar"><a class="brand" href="#" data-action="home" aria-label="Return to WildGuard home"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></a><div class="nav-label">Workspace</div><nav class="nav">${nav.map((n) => `<button data-page="${n}" class="${n === state.page ? "active" : ""}" aria-label="${n}"><span class="ico">${icon[n] || "•"}</span>${n}</button>`).join("")}</nav><div class="side-bottom"><div class="nav-label">Context</div><div class="demo-tag">● ${esc(parkLabel)}<br>Role: ${esc(roleNames[state.role])}<br>AT mode: ${esc(String(data().mode || "simulator").toUpperCase())}</div></div></aside><main class="main"><header class="topbar"><div class="crumb">WildGuard <span style="color:#b0b9b2">/</span> ${esc(state.page)} <span style="color:#b0b9b2">/</span> ${esc(state.park)}</div><div class="top-actions"><span class="online"><i class="dot ${state.online ? "" : "off"}"></i>${state.online ? "Connected" : "Offline"}</span><button class="link-btn" data-action="switch-park">Change park</button><button class="link-btn" data-action="switch-role">Sign out</button><span class="avatar" aria-hidden="true">${roleNames[state.role].slice(0, 1)}</span></div></header><section id="content" class="content"></section></main></div><div id="modal-root"></div>`;
 }
 
 function homeScreen() {
@@ -266,18 +330,16 @@ function wireHome() {
 
 function loginScreen() {
   const parks = allParks();
+  const register = state.authMode === "register";
   return `<div class="login-shell login-screen"><div class="login-card"><button class="login-back" id="login-back">← Back to home</button><div class="brand" style="padding:0 0 22px"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></div>
-    <h1 style="font:700 22px Manrope;margin:0 0 6px">Sign in</h1>
-    <p class="subtitle" style="margin:0 0 20px">Choose how you're using WildGuard. This is a demonstration — no password required.</p>
-    <div class="form-group"><label>I am a…</label><select id="login-role" class="field">${Object.entries(
-      roleNames,
-    )
-      .map(([k, v]) => `<option value="${k}">${esc(v)}</option>`)
-      .join("")}</select></div>
-    <div class="form-group" style="margin-top:12px"><label>Park</label><select id="login-park" class="field">${parks.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("")}</select></div>
-    <div id="guest-fields" style="display:none;margin-top:12px"><div class="form-group"><label>Your stay</label><select id="login-stay" class="field"><option value="stay_in">Staying overnight</option><option value="day_visit">Day visit</option></select></div>
-    <div class="form-group" id="room-field" style="margin-top:12px"><label>Room number</label><input id="login-room" class="field" placeholder="e.g. 10"></div></div>
-    <div class="form-actions" style="margin-top:20px"><button class="btn btn-primary" id="login-go" style="width:100%">Continue →</button></div>
+    <div class="auth-tabs"><button class="auth-tab ${register ? "" : "active"}" data-auth-mode="signin">Sign in</button><button class="auth-tab ${register ? "active" : ""}" data-auth-mode="register">Create account</button></div>
+    <h1 style="font:700 22px Manrope;margin:0 0 6px">${register ? "Create your account" : "Welcome back"}</h1>
+    <p class="subtitle" style="margin:0 0 20px">${register ? "Join WildGuard with your name, email, and a password." : "Sign in with the email and password for your account."}</p>
+    <form id="auth-form">${register ? `<div class="form-group"><label for="auth-name">Full name</label><input id="auth-name" class="field" name="name" autocomplete="name" maxlength="100" required></div>` : ""}
+    <div class="form-group" style="margin-top:${register ? 12 : 0}px"><label for="auth-email">Email</label><input id="auth-email" class="field" name="email" type="email" autocomplete="email" required></div>
+    <div class="form-group" style="margin-top:12px"><label for="auth-password">Password</label><input id="auth-password" class="field" name="password" type="password" minlength="8" autocomplete="${register ? "new-password" : "current-password"}" required>${register ? '<span class="helper">Use at least 8 characters.</span>' : ""}</div>
+    ${register ? `<div class="form-group" style="margin-top:12px"><label for="auth-role">Account type</label><select id="auth-role" class="field">${Object.entries(roleNames).map(([key, value]) => `<option value="${key}" ${key === "reporter" ? "selected" : ""}>${esc(value)}</option>`).join("")}</select></div><div class="form-group" style="margin-top:12px"><label for="auth-park">Park</label><select id="auth-park" class="field" required>${parks.map((park) => `<option value="${esc(park)}">${esc(park)}</option>`).join("")}</select></div>` : ""}
+    <button class="btn btn-primary" id="auth-submit" style="width:100%;margin-top:20px">${register ? "Create account" : "Sign in"}</button></form>
     <p class="helper" style="margin-top:16px">A demonstration workspace. Do not rely on it as a replacement for official emergency services.</p></div></div>`;
 }
 
@@ -286,53 +348,46 @@ function wireLogin() {
     state.showSignIn = false;
     render();
   });
-  const roleSel = $("#login-role"),
-    parkSel = $("#login-park"),
-    guestFields = $("#guest-fields");
-  const updateGuestFields = () => {
-    guestFields.style.display = roleSel.value === "guest" ? "block" : "none";
-  };
-  roleSel.onchange = updateGuestFields;
-  updateGuestFields();
-  $("#login-go").onclick = async () => {
-    const role = roleSel.value,
-      park = parkSel.value;
-    state.role = role;
-    state.park = park;
+  document.querySelectorAll("[data-auth-mode]").forEach((button) => button.addEventListener("click", () => {
+    state.authMode = button.dataset.authMode;
+    render();
+  }));
+  $("#auth-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const register = state.authMode === "register";
+    const form = new FormData(event.currentTarget);
+    const payload = {
+      email: String(form.get("email") || "").trim(),
+      password: String(form.get("password") || ""),
+      ...(register ? {
+        name: String(form.get("name") || "").trim(),
+        role: $("#auth-role").value,
+        park: $("#auth-park").value,
+      } : {}),
+    };
+    try {
+      const result = await q(`/api/auth/${register ? "register" : "login"}`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      setSignedInUser(result.user);
+      state.page = "Overview";
+      await refresh();
+    } catch (error) { sayErr(error); }
+  });
+}
 
-    if (role === "guest") {
-      const stay = $("#login-stay").value;
-      const room = $("#login-room").value.trim();
-      state.stayType = stay;
-
-      if (stay === "stay_in") {
-        if (!room) return toast("Enter your room number.");
-        let guest;
-        try {
-          ({ guest } = await q("/api/guests/login", {
-            method: "POST",
-            body: JSON.stringify({ park, room }),
-          }));
-        } catch {
-          return toast(
-            "Room not found in this park. Ask lodge staff to register you, or choose Day visit.",
-          );
-        }
-        state.guestId = guest.id;
-        localStorage.wgDeafMode = guest.accessibility ? "true" : "false";
-        state.access.deaf = guest.accessibility === true;
-      } else {
-        state.guestId = null;
-      }
-    }
-
-    localStorage.wgRole = state.role;
-    localStorage.wgPark = state.park;
-    if (state.stayType) localStorage.wgStayType = state.stayType;
-    if (state.guestId) localStorage.wgGuestId = state.guestId;
-    state.page = "Overview";
-    await refresh();
-  };
+function setSignedInUser(user) {
+  state.user = user;
+  state.role = user.role;
+  state.park = user.park || null;
+  state.guestId = null;
+  state.stayType = null;
+  localStorage.wgRole = user.role;
+  localStorage.removeItem("wgGuestId");
+  localStorage.removeItem("wgStayType");
+  if (user.park) localStorage.wgPark = user.park;
+  else localStorage.removeItem("wgPark");
 }
 
 function parkPickerScreen() {
@@ -1222,6 +1277,7 @@ function render() {
     Integration: integrationPage,
   };
   c.innerHTML = (views[state.page] || dashboard)();
+  disableNativeValidation(c);
   wire();
   checkDeafAlerts();
 }
@@ -1301,6 +1357,7 @@ function modal(title, content) {
   modal._prevFocus = document.activeElement;
   $("#modal-root").innerHTML =
     `<div class="modal-backdrop" id="backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><h2 id="modal-title">${title}</h2><button class="x" data-close aria-label="Close">✕</button></div>${content}</section></div>`;
+  disableNativeValidation($("#modal-root"));
   $("#backdrop").onclick = (e) => {
     if (e.target.id === "backdrop") closeModal();
   };
@@ -1600,12 +1657,15 @@ async function act(kind, id) {
     return;
   }
   if (kind === "switch-role") {
+    try { await q("/api/auth/logout", { method: "POST", body: "{}" }); } catch {}
+    state.user = null;
     state.role = null;
     state.park = null;
     state.guestId = null;
     state.stayType = null;
     state.mapParkForGuest = "ALL";
     state.mapZone = "ALL";
+    state.showSignIn = false;
     localStorage.removeItem("wgRole");
     localStorage.removeItem("wgPark");
     localStorage.removeItem("wgGuestId");
@@ -1965,11 +2025,26 @@ document.addEventListener("keydown", (e) => {
 });
 async function init() {
   await updateQueueCount();
-  await refresh();
+  try {
+    const { user } = await q("/api/auth/me");
+    setSignedInUser(user);
+  } catch {
+    state.user = null;
+    state.role = null;
+    state.park = null;
+    localStorage.removeItem("wgRole");
+    localStorage.removeItem("wgPark");
+  }
+  try {
+    const options = await q("/api/auth/options");
+    state.data = { ...(state.data || {}), parks: options.parks || [] };
+  } catch {}
+  if (state.user) await refresh();
+  else render();
   window.setInterval(pollDashboardLivePanels, 5000);
   if ("serviceWorker" in navigator)
     navigator.serviceWorker.register("/sw.js").catch(() => {});
-  if (navigator.onLine && queueCount) syncQueue();
+  if (navigator.onLine && queueCount && state.user) syncQueue();
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && navigator.onLine) {
       if (queueCount) syncQueue();

@@ -60,6 +60,8 @@ function emptyDB() {
     contacts: loadContactsFromConfig(),
     guests: loadGuestsFromConfig(),
     stayBookings: [],
+    users: [],
+    authSessions: [],
   };
 }
 let db;
@@ -84,6 +86,8 @@ db.stayBookings = db.stayBookings || [];
 db.doorKnocks = db.doorKnocks || [];
 db.ussdSessions = db.ussdSessions || [];
 db.ussdActivity = db.ussdActivity || [];
+db.users = db.users || [];
+db.authSessions = db.authSessions || [];
 
 persist();
 
@@ -99,6 +103,42 @@ function audit(action, actor = "Demo user", target = "system") {
     at: iso(),
   });
   db.audit = db.audit.slice(0, 200);
+}
+const accountRoles = new Set(["admin", "ranger", "lodge", "security", "guide", "reporter", "guest"]);
+function publicUser(user) {
+  return { id: user.id, name: user.name, email: user.email, role: user.role, park: user.park };
+}
+function cookieValue(req, name) {
+  const cookies = String(req.headers.cookie || "").split(";");
+  const entry = cookies.map((part) => part.trim()).find((part) => part.startsWith(`${name}=`));
+  return entry ? decodeURIComponent(entry.slice(name.length + 1)) : "";
+}
+function accountForRequest(req) {
+  const token = cookieValue(req, "wg_session");
+  if (!token) return null;
+  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+  const session = db.authSessions.find((item) => item.tokenHash === tokenHash && item.expiresAt > Date.now());
+  return session ? db.users.find((user) => user.id === session.userId) || null : null;
+}
+function sessionCookie(token, req, maxAge = 2592000) {
+  return `wg_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`;
+}
+function issueSession(user, req, res) {
+  const token = crypto.randomBytes(32).toString("hex");
+  db.authSessions = db.authSessions.filter((item) => item.expiresAt > Date.now());
+  db.authSessions.push({
+    tokenHash: crypto.createHash("sha256").update(token).digest("hex"),
+    userId: user.id,
+    expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+  });
+  persist();
+  return send(res, 200, { user: publicUser(user) }, { "Set-Cookie": sessionCookie(token, req) });
+}
+function configuredParks() {
+  return [...new Set([
+    ...db.zones.map((zone) => zone.park),
+    ...db.guests.map((guest) => guest.park),
+  ].filter(Boolean))].sort();
 }
 function send(res, status, data, headers = {}) {
   res.writeHead(status, {
@@ -718,6 +758,57 @@ const api = async (req, res, url) => {
       database: "local-persistent-json-demo",
       at: iso(),
     });
+  if (req.method === "GET" && url.pathname === "/api/auth/options")
+    return send(res, 200, { parks: configuredParks() });
+  if (req.method === "POST" && url.pathname === "/api/auth/register") {
+    const p = await body(req);
+    const name = String(p.name || "").trim().slice(0, 100);
+    const email = String(p.email || "").trim().toLowerCase();
+    const password = String(p.password || "");
+    const role = String(p.role || "reporter");
+    const park = String(p.park || "").trim();
+    if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8)
+      return send(res, 400, { error: "Enter your name, a valid email, and a password with at least 8 characters." });
+    if (!accountRoles.has(role)) return send(res, 400, { error: "Choose a valid account type." });
+    if (!configuredParks().includes(park)) return send(res, 400, { error: "Choose a park configured for WildGuard." });
+    if (db.users.some((user) => user.email === email))
+      return send(res, 409, { error: "An account with that email already exists. Sign in instead." });
+    const salt = crypto.randomBytes(16).toString("hex");
+    const passwordHash = crypto.scryptSync(password, salt, 64).toString("hex");
+    const user = { id: crypto.randomUUID(), name, email, role, park, passwordSalt: salt, passwordHash, createdAt: iso() };
+    db.users.push(user);
+    audit("Account created", name, user.id);
+    return issueSession(user, req, res);
+  }
+  if (req.method === "POST" && url.pathname === "/api/auth/login") {
+    const p = await body(req);
+    const email = String(p.email || "").trim().toLowerCase();
+    const password = String(p.password || "");
+    const user = db.users.find((item) => item.email === email);
+    const candidate = crypto.scryptSync(password, user?.passwordSalt || "wildguard-invalid-account", 64);
+    const expected = user ? Buffer.from(user.passwordHash, "hex") : Buffer.alloc(64);
+    if (!user || expected.length !== candidate.length || !crypto.timingSafeEqual(expected, candidate))
+      return send(res, 401, { error: "Email or password is incorrect." });
+    audit("Account signed in", user.name, user.id);
+    return issueSession(user, req, res);
+  }
+  if (req.method === "GET" && url.pathname === "/api/auth/me") {
+    const user = accountForRequest(req);
+    return user ? send(res, 200, { user: publicUser(user) }) : send(res, 401, { error: "Sign in to continue." });
+  }
+  if (req.method === "POST" && url.pathname === "/api/auth/logout") {
+    const token = cookieValue(req, "wg_session");
+    if (token) {
+      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      db.authSessions = db.authSessions.filter((item) => item.tokenHash !== tokenHash);
+      persist();
+    }
+    return send(res, 200, { ok: true }, { "Set-Cookie": sessionCookie("", req, 0) });
+  }
+  if (url.pathname !== "/api/auth/me") {
+    const user = accountForRequest(req);
+    if (!user) return send(res, 401, { error: "Sign in to continue." });
+  }
   if (req.method === "GET" && url.pathname === "/api/bootstrap") {
     return send(res, 200, {
   mode: AT_MODE,

@@ -97,6 +97,10 @@ body.deaf-visual .badge.ESCALATED { font-weight: 800; letter-spacing: .6px; }
 .home-footer span:last-child { letter-spacing: .3px; text-transform: none; }
 .login-back { border: 0; background: transparent; color: var(--forest2); font-size: 11px; font-weight: 700; padding: 0; margin-bottom: 20px; }
 .park-empty { padding: 14px; border: 1px solid #e8d8ad; border-radius: 9px; background: #fcf8ed; color: #695a36; font-size: 12px; line-height: 1.6; }
+.auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 4px; margin-bottom: 20px; background: #f0f3ef; border-radius: 9px; }
+.auth-tab { border: 0; border-radius: 7px; padding: 9px 10px; color: #68756d; background: transparent; font-size: 11px; font-weight: 700; }
+.auth-tab.active { color: var(--forest); background: white; box-shadow: 0 1px 4px #173c3012; }
+.login-card #auth-form .field { margin-top: 6px; }
 @media(max-width:700px) { .home-screen { padding: 0 22px; background-position: 58% center; } .home-screen::before { background: linear-gradient(90deg, rgb(9 28 21 / 83%), rgb(9 28 21 / 43%)), linear-gradient(0deg, rgb(8 25 20 / 42%), transparent 40%); } .home-header { padding: 19px 0; } .home-hero { align-items: flex-start; flex-direction: column; justify-content: center; padding: 55px 0 65px; } .home-copy h1 { letter-spacing: -1.8px; } .home-side-note { margin: 0; } .home-footer { font-size: 8px; } }
 
 .calendar { border: 1px solid #e3e8e3; border-radius: 10px; padding: 10px; }
@@ -159,3 +163,7 @@ body.deaf-visual .badge.ESCALATED { font-weight: 800; letter-spacing: .6px; }
 .zone-risk-clear { padding:10px 12px; border-radius:6px; background:#eef3ee; color:#4e6256; }
 .ussd-activity-table { min-width:1050px; }
 .ussd-response-tag { display:block; max-width:360px; white-space:normal; line-height:1.5; color:var(--ink); }
+.sidebar { background: #123b31; }
+.js-form-errors { margin:0 0 14px; padding:11px 13px; border:1px solid #e0aaa4; border-radius:8px; background:#fff1ef; color:#8c2d27; font-size:12px; line-height:1.45; }
+.js-field-error { display:block; margin-top:5px; color:#a3362f; font-size:11px; line-height:1.35; }
+.field[aria-invalid="true"] { border-color:#b93d36 !important; box-shadow:0 0 0 2px #b93d3618; }
