@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Local data & secrets
+data/demo-db.json
+data/demo-db.json.*
+.env
+.env.local
+config/zones.json
+config/contacts.json
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Test artifacts
+coverage/
+*.tmp

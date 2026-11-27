@@ -1,0 +1,1391 @@
+const http = require("node:http");
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+
+const ROOT = __dirname;
+function loadEnvFile(file) {
+  if (!fs.existsSync(file)) return;
+  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    const match = line.match(
+      /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/,
+    );
+    if (!match || process.env[match[1]] !== undefined) continue;
+    let value = match[2].trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      const quote = value[0];
+      value = value.slice(1, -1);
+      if (quote === '"')
+        value = value.replace(/\\n/g, "\n").replace(/\\r/g, "\r");
+    } else {
+      value = value.replace(/\s+#.*$/, "").trim();
+    }
+    process.env[match[1]] = value;
+  }
+}
+loadEnvFile(path.join(ROOT, ".env"));
+const DATA_DIR = path.join(ROOT, "data");
+const DB_FILE = path.join(DATA_DIR, "demo-db.json");
+const PORT = Number(process.env.PORT || 3000);
+const AT_MODE = process.env.AT_MODE || "simulator";
+const DEMO = AT_MODE !== "live";
+fs.mkdirSync(DATA_DIR, { recursive: true });
+function loadJSON(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+const loadZonesFromConfig = () => loadJSON("config/zones.json", []);
+const loadContactsFromConfig = () => loadJSON("config/contacts.json", []);
+const loadGuestsFromConfig = () => loadJSON("config/guests.json", []);
+
+const iso = (offset = 0) => new Date(Date.now() - offset).toISOString();
+function emptyDB() {
+  return {
+    incidents: [],
+    sos: [],
+    notifications: [],
+    checkins: [],
+    rewards: [],
+    audit: [],
+    ussdSessions: [],
+    smsLog: [],
+    zones: loadZonesFromConfig(),
+    contacts: loadContactsFromConfig(),
+    guests: loadGuestsFromConfig(),
+  };
+}
+let db;
+try {
+  db = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
+} catch {
+  db = emptyDB();
+  persist();
+}
+// Drop the original bundled demo records from existing local databases while
+// preserving any records submitted by users. Zones and contacts come only from
+// the administrator's config files.
+db.incidents = (db.incidents || []).filter((x) => !/^WG-240[1-4]$/.test(x.id));
+db.sos = (db.sos || []).filter((x) => x.id !== "SOS-018");
+db.rewards = (db.rewards || []).filter((x) => x.id !== "RW-008");
+db.zones = loadZonesFromConfig();
+db.contacts = loadContactsFromConfig();
+db.guests = loadGuestsFromConfig();
+persist();
+
+function persist() {
+  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
+}
+function audit(action, actor = "Demo user", target = "system") {
+  db.audit.unshift({
+    id: crypto.randomUUID(),
+    action,
+    actor,
+    target,
+    at: iso(),
+  });
+  db.audit = db.audit.slice(0, 200);
+}
+function send(res, status, data, headers = {}) {
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Content-Type, X-Demo-Role",
+    "Access-Control-Allow-Methods": "GET,POST,PATCH,OPTIONS",
+    ...headers,
+  });
+  res.end(JSON.stringify(data));
+}
+function body(req) {
+  return new Promise((resolve, reject) => {
+    let raw = "";
+    req.on("data", (x) => {
+      raw += x;
+      if (raw.length > 2e6) reject(new Error("Request too large"));
+    });
+    req.on("end", () => {
+      try {
+        const type = String(req.headers?.["content-type"] || "");
+        resolve(
+          raw
+            ? type.includes("application/x-www-form-urlencoded")
+              ? Object.fromEntries(new URLSearchParams(raw))
+              : JSON.parse(raw)
+            : {},
+        );
+      } catch {
+        reject(new Error("Invalid request body"));
+      }
+    });
+  });
+}
+function formBody(values) {
+  return new URLSearchParams(
+    Object.entries(values)
+      .filter(([, v]) => v !== undefined && v !== null)
+      .map(([k, v]) => [k, String(v)]),
+  ).toString();
+}
+async function atRequest(url, values) {
+  const mode = url.includes("sandbox") ? "sandbox" : "live";
+  const credentials =
+    mode === "live"
+      ? {
+          username: process.env.AT_LIVE_USERNAME || "",
+          apiKey: process.env.AT_LIVE_API_KEY || "",
+        }
+      : {
+          username:
+            process.env.AT_SANDBOX_USERNAME || process.env.AT_USERNAME || "",
+          apiKey:
+            process.env.AT_SANDBOX_API_KEY || process.env.AT_API_KEY || "",
+        };
+  if (!credentials.username || !credentials.apiKey)
+    throw new Error(
+      `Set AT_${mode.toUpperCase()}_USERNAME and AT_${mode.toUpperCase()}_API_KEY on the server first.`,
+    );
+  if (mode === "live" && credentials.username.toLowerCase() === "sandbox")
+    throw new Error(
+      "Live API calls require your production application username, not the Sandbox username.",
+    );
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      apiKey: credentials.apiKey,
+      Accept: "application/json",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: formBody({ username: credentials.username, ...values }),
+  });
+  const text = await response.text();
+  let result;
+  try {
+    result = JSON.parse(text);
+  } catch {
+    result = { raw: text };
+  }
+  if (!response.ok)
+    throw new Error(
+      result?.SMSMessageData?.Message ||
+        result?.errorMessage ||
+        `Africa's Talking returned HTTP ${response.status}`,
+    );
+  return result;
+}
+function liveControlAuthorized(req) {
+  const expected = process.env.AT_LIVE_CONTROL_TOKEN || "";
+  const received = String(req.headers?.["x-live-control-token"] || "");
+  if (!expected || !received) return false;
+  const expectedBytes = Buffer.from(expected);
+  const receivedBytes = Buffer.from(received);
+  return (
+    expectedBytes.length === receivedBytes.length &&
+    crypto.timingSafeEqual(expectedBytes, receivedBytes)
+  );
+}
+function requireLiveControl(req, res) {
+  if (AT_MODE !== "live" || liveControlAuthorized(req)) return false;
+  send(res, 403, {
+    error: "Live actions require the configured live control token.",
+  });
+  return true;
+}
+function ref(prefix) {
+  return `${prefix}-${String(Date.now()).slice(-5)}${crypto.randomInt(10, 99)}`;
+}
+async function notify(incident, critical = false) {
+  const demoRecipients = db.contacts.filter(
+    (c) => c.zone === incident.zone || incident.severity === "CRITICAL",
+  );
+  const liveRecipients = (process.env.AT_LIVE_RECIPIENTS || "")
+    .split(",")
+    .map((number) => number.trim())
+    .filter((number) => /^\+[1-9]\d{7,14}$/.test(number));
+  const liveAutoSms =
+    AT_MODE === "live" && process.env.AT_LIVE_AUTO_NOTIFY === "true";
+  const record = {
+    id: crypto.randomUUID(),
+    incidentId: incident.id,
+    channel: "SMS",
+    simulated: DEMO,
+    status: DEMO
+      ? demoRecipients.length
+        ? "SIMULATED"
+        : "NO_RECIPIENTS"
+      : liveAutoSms
+        ? liveRecipients.length
+          ? "PENDING_PROVIDER"
+          : "LIVE_RECIPIENTS_NOT_CONFIGURED"
+        : "LIVE_AUTO_NOTIFY_DISABLED",
+    recipients: DEMO
+      ? demoRecipients.map((x) => x.name)
+      : liveAutoSms
+        ? liveRecipients
+        : [],
+    message: `WILDGUARD ${incident.severity}: ${incident.type} at ${incident.zone}, ${incident.park}. ${incident.description} Follow local safety instructions. Ref ${incident.id}.`,
+    createdAt: iso(),
+  };
+  db.notifications.unshift(record);
+  if (liveAutoSms && liveRecipients.length) {
+    const results = [];
+    for (const to of liveRecipients) {
+      try {
+        const result = await atRequest(
+          "https://api.africastalking.com/version1/messaging",
+          {
+            to,
+            message: record.message,
+            ...(process.env.AT_LIVE_SENDER_ID
+              ? { from: process.env.AT_LIVE_SENDER_ID }
+              : {}),
+          },
+        );
+        results.push({ to, accepted: true, result });
+      } catch (error) {
+        results.push({ to, accepted: false, error: error.message });
+      }
+    }
+    record.providerResults = results;
+    record.status = results.every((item) => item.accepted)
+      ? "SUBMITTED_TO_PROVIDER"
+      : results.some((item) => item.accepted)
+        ? "PARTIALLY_SUBMITTED"
+        : "PROVIDER_FAILED";
+    persist();
+  }
+  if (critical) {
+    const voiceRecord = {
+      ...record,
+      id: crypto.randomUUID(),
+      channel: "VOICE",
+      message: DEMO
+        ? "Simulated call queued for designated responders."
+        : record.message,
+    };
+    if (DEMO) {
+      voiceRecord.status = "SIMULATED";
+    } else if (process.env.AT_LIVE_AUTO_VOICE === "true") {
+      const recipients = liveRecipients;
+      if (!process.env.AT_VOICE_NUMBER || !recipients.length) {
+        voiceRecord.status = "LIVE_VOICE_CONFIGURATION_MISSING";
+      } else {
+        const callback = new URL(
+          `${process.env.PUBLIC_BASE_URL || "http://localhost"}/callbacks/voice`,
+        );
+        if (process.env.AT_CALLBACK_TOKEN)
+          callback.searchParams.set("token", process.env.AT_CALLBACK_TOKEN);
+        callback.searchParams.set("message", record.message);
+        const results = [];
+        for (const to of recipients) {
+          try {
+            const result = await atRequest(
+              "https://voice.africastalking.com/call",
+              {
+                from: process.env.AT_VOICE_NUMBER,
+                to,
+                callbackUrl: callback.toString(),
+              },
+            );
+            results.push({ to, accepted: true, result });
+          } catch (error) {
+            results.push({ to, accepted: false, error: error.message });
+          }
+        }
+        voiceRecord.providerResults = results;
+        voiceRecord.status = results.every((item) => item.accepted)
+          ? "SUBMITTED_TO_PROVIDER"
+          : results.some((item) => item.accepted)
+            ? "PARTIALLY_SUBMITTED"
+            : "PROVIDER_FAILED";
+      }
+    } else {
+      voiceRecord.status = "LIVE_AUTO_VOICE_DISABLED";
+    }
+    db.notifications.unshift(voiceRecord);
+  }
+  persist();
+  return record;
+}
+function createIncident(p, channel = "PWA") {
+  if (!p.type || !p.description)
+    throw new Error("Type and description are required.");
+  const z = db.zones.find((x) => x.zone === p.zone && x.park === p.park);
+  const i = {
+    id: ref("WG"),
+    type: String(p.type).slice(0, 100),
+    species: String(p.species || "").slice(0, 60),
+    park: p.park ? String(p.park).slice(0, 100) : null,
+    zone: p.zone ? String(p.zone).slice(0, 100) : null,
+    severity: ["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(p.severity)
+      ? p.severity
+      : "MEDIUM",
+    status: "PENDING_VERIFICATION",
+    description: String(p.description).slice(0, 1000),
+    lat: Number.isFinite(+p.lat) ? +p.lat : (z?.lat ?? null),
+    lng: Number.isFinite(+p.lng) ? +p.lng : (z?.lng ?? null),
+    reporter: String(p.reporter || "Anonymous"),
+    channel,
+    createdAt: iso(),
+    verifiedBy: null,
+    verificationNotes: "",
+    photo: p.photo || null,
+    clientId: p.clientId || null,
+  };
+  if (i.clientId) {
+    const existing = db.incidents.find((x) => x.clientId === i.clientId);
+    if (existing) return existing;
+  }
+  db.incidents.unshift(i);
+  audit("Incident submitted", i.reporter, i.id);
+  persist();
+  return i;
+}
+const USSD_MENU =
+  "CON WildGuard\n1. I am safe\n2. Report incident\n3. Request help (SOS)\n4. Check status";
+async function handleUssdCore({ sessionId, phoneNumber, text = "" }) {
+  if (!sessionId || !phoneNumber)
+    throw new Error("sessionId and phoneNumber required.");
+  let s = db.ussdSessions.find((x) => x.sessionId === sessionId);
+  if (!s) {
+    s = { sessionId, phoneNumber, step: "menu", draft: {}, createdAt: iso() };
+    db.ussdSessions.push(s);
+  }
+  const parts = String(text).split("*").filter(Boolean),
+    last = parts.at(-1) || "";
+  let response;
+  if (s.step === "menu") {
+    if (!last) response = USSD_MENU;
+    else if (last === "1") {
+      const c = {
+        id: ref("CHK"),
+        user: phoneNumber,
+        status: "I AM SAFE",
+        zone: "",
+        channel: "USSD",
+        createdAt: iso(),
+      };
+      db.checkins.unshift(c);
+      audit("Check-in via USSD", phoneNumber, c.id);
+      response = "END Safe check-in recorded. Stay safe.";
+    } else if (last === "2") {
+      s.step = "incident_type";
+      response = "CON Incident type\n1. Wildlife\n2. Road\n3. Flood\n4. Other";
+    } else if (last === "3") {
+      s.step = "sos_text";
+      response = "CON Briefly describe the emergency:";
+    } else if (last === "4") {
+      response = `END You have ${db.checkins.filter((c) => c.user === phoneNumber).length} check-in(s). ${db.sos.filter((x) => !["CLOSED", "ASSISTANCE_COMPLETED"].includes(x.status)).length} open SOS in the system.`;
+    } else response = USSD_MENU;
+  } else if (s.step === "incident_type") {
+    s.draft.type =
+      { 1: "Wildlife", 2: "Road", 3: "Flood", 4: "Other" }[last] || "Other";
+    s.step = "incident_desc";
+    response = "CON Short description of the incident:";
+  } else if (s.step === "incident_desc") {
+    const i = createIncident(
+      {
+        type: s.draft.type,
+        description: last,
+        reporter: phoneNumber,
+        channel: "USSD",
+      },
+      "USSD",
+    );
+    response = `END Report ${i.id} received. It is pending verification.`;
+  } else if (s.step === "sos_text") {
+    const x = {
+      id: ref("SOS"),
+      clientId: null,
+      name: phoneNumber,
+      park: "",
+      zone: "",
+      category: last,
+      channel: "USSD",
+      status: "RECEIVED",
+      notes: "",
+      createdAt: iso(),
+      updatedAt: iso(),
+    };
+    db.sos.unshift(x);
+    audit("SOS via USSD", phoneNumber, x.id);
+    response = `END SOS ${x.id} received.`;
+  } else response = "END Session ended.";
+  if (response.startsWith("END"))
+    db.ussdSessions = db.ussdSessions.filter((x) => x.sessionId !== sessionId);
+  persist();
+  return { response };
+}
+async function handleSmsCore({ from, text }) {
+  from = String(from || "").trim();
+  text = String(text || "").trim();
+  if (!from || !text) throw new Error("from and text required.");
+  db.smsLog.unshift({ id: crypto.randomUUID(), from, text, at: iso() });
+  db.smsLog = db.smsLog.slice(0, 500);
+  let reply =
+      "Unknown command. Reply SAFE, SOS <text>, or VERIFY <incident-id>.",
+    upper = text.toUpperCase();
+  if (upper === "SAFE") {
+    const c = {
+      id: ref("CHK"),
+      user: from,
+      status: "I AM SAFE",
+      zone: "",
+      channel: "SMS",
+      createdAt: iso(),
+    };
+    db.checkins.unshift(c);
+    audit("Check-in via SMS", from, c.id);
+    reply = "WildGuard: Safe check-in recorded. Stay safe.";
+  } else if (upper.startsWith("SOS")) {
+    const x = {
+      id: ref("SOS"),
+      name: from,
+      park: "",
+      zone: "",
+      category: text.slice(3).trim() || "SMS SOS",
+      channel: "SMS",
+      status: "RECEIVED",
+      notes: "",
+      createdAt: iso(),
+      updatedAt: iso(),
+    };
+    db.sos.unshift(x);
+    audit("SOS via SMS", from, x.id);
+    reply = `WildGuard: SOS ${x.id} received.`;
+  } else if (upper.startsWith("VERIFY ")) {
+    const id = text.slice(7).trim(),
+      i = db.incidents.find((x) => x.id === id);
+    if (!i) reply = `WildGuard: Incident ${id} not found.`;
+    else if (i.status === "VERIFIED")
+      reply = `WildGuard: ${id} already verified by ${i.verifiedBy}.`;
+    else if (!db.contacts.some((c) => c.phone === from && c.role === "ranger"))
+      reply = "WildGuard: sender is not configured as a ranger.";
+    else {
+      i.status = "VERIFIED";
+      i.verifiedBy = `SMS:${from}`;
+      i.verificationNotes = "Verified via SMS";
+      i.updatedAt = iso();
+      audit("Incident verify (SMS)", from, id);
+      await notify(i, i.severity === "CRITICAL");
+      reply = `WildGuard: ${id} verified.`;
+    }
+  }
+  persist();
+  return reply;
+}
+const api = async (req, res, url) => {
+  if (req.method === "OPTIONS") return send(res, 204, {});
+  if (req.method === "GET" && url.pathname === "/api/health")
+    return send(res, 200, {
+      ok: true,
+      mode: AT_MODE,
+      database: "local-persistent-json-demo",
+      at: iso(),
+    });
+  if (req.method === "GET" && url.pathname === "/api/bootstrap") {
+    return send(res, 200, {
+      mode: AT_MODE,
+      incidents: db.incidents,
+      sos: db.sos,
+      notifications: db.notifications,
+      checkins: db.checkins,
+      rewards: db.rewards,
+      audit: db.audit,
+      zones: db.zones,
+      contacts: db.contacts,
+      guests: db.guests,
+    });
+  }
+  if (req.method === "POST" && url.pathname === "/api/incidents") {
+    const p = await body(req);
+    try {
+      return send(res, 201, {
+        incident: createIncident(p, p.channel || "PWA"),
+      });
+    } catch (e) {
+      return send(res, 400, { error: e.message });
+    }
+  }
+  const actionMatch = url.pathname.match(
+    /^\/api\/incidents\/([^/]+)\/(verify|reject|escalate|resolve)$/,
+  );
+  if (req.method === "POST" && actionMatch) {
+    const action = actionMatch[2];
+    if (
+      ["verify", "escalate"].includes(action) &&
+      (process.env.AT_LIVE_AUTO_NOTIFY === "true" ||
+        process.env.AT_LIVE_AUTO_VOICE === "true") &&
+      requireLiveControl(req, res)
+    )
+      return;
+    const id = decodeURIComponent(actionMatch[1]),
+      i = db.incidents.find((x) => x.id === id);
+    if (!i) return send(res, 404, { error: "Incident not found" });
+    const rules = {
+        verify: [["PENDING_VERIFICATION", "UNDER_REVIEW"], "VERIFIED"],
+        reject: [["PENDING_VERIFICATION", "UNDER_REVIEW"], "REJECTED"],
+        escalate: [["VERIFIED", "UNDER_REVIEW"], "ESCALATED"],
+        resolve: [["VERIFIED", "ESCALATED"], "RESOLVED"],
+      },
+      [from, to] = rules[action];
+    if (!from.includes(i.status))
+      return send(res, 409, {
+        error: `Cannot ${action} an incident in status ${i.status}`,
+      });
+    const p = await body(req);
+    i.status = to;
+    i.updatedAt = iso();
+    if (action === "verify") {
+      i.verifiedBy = p.actor || "Unknown";
+      i.verificationNotes = String(p.notes || "").slice(0, 500);
+    }
+    audit(`Incident ${action}`, p.actor || "Unknown", id);
+    persist();
+    if (["VERIFIED", "ESCALATED"].includes(to))
+      await notify(i, i.severity === "CRITICAL" || action === "escalate");
+    return send(res, 200, { incident: i });
+  }
+  if (req.method === "POST" && url.pathname === "/api/sos") {
+    if (requireLiveControl(req, res)) return;
+    const p = await body(req);
+    if (!p.category) return send(res, 400, { error: "Category is required." });
+    if (p.clientId && db.sos.some((x) => x.clientId === p.clientId))
+      return send(res, 200, {
+        sos: db.sos.find((x) => x.clientId === p.clientId),
+        deduped: true,
+      });
+    const x = {
+      id: ref("SOS"),
+      clientId: p.clientId || null,
+      name: String(p.name || "Anonymous").slice(0, 100),
+      park: String(p.park || "").slice(0, 100),
+      zone: String(p.zone || "").slice(0, 100),
+      category: String(p.category).slice(0, 100),
+      channel: p.channel || "PWA",
+      status: "RECEIVED",
+      lat: Number.isFinite(+p.lat) ? +p.lat : null,
+      lng: Number.isFinite(+p.lng) ? +p.lng : null,
+      notes: "",
+      createdAt: iso(),
+      updatedAt: iso(),
+    };
+    db.sos.unshift(x);
+    audit("SOS received", x.name, x.id);
+    persist();
+    return send(res, 201, { sos: x });
+  }
+  if (req.method === "POST" && url.pathname === "/api/checkins") {
+    const p = await body(req);
+    if (!p.status) return send(res, 400, { error: "Status is required." });
+    if (p.clientId && db.checkins.some((x) => x.clientId === p.clientId))
+      return send(res, 200, {
+        checkin: db.checkins.find((x) => x.clientId === p.clientId),
+        deduped: true,
+      });
+    const c = {
+      id: ref("CHK"),
+      clientId: p.clientId || null,
+      user: String(p.user || "Anonymous").slice(0, 100),
+      status: p.status === "NEED_HELP" ? "NEED_HELP" : "I AM SAFE",
+      zone: String(p.zone || "").slice(0, 100),
+      channel: p.channel || "PWA",
+      createdAt: iso(),
+    };
+    db.checkins.unshift(c);
+    audit("Check-in", c.user, c.id);
+    if (c.status === "NEED_HELP")
+      db.sos.unshift({
+        id: ref("SOS"),
+        name: c.user,
+        park: "",
+        zone: c.zone,
+        category: "Check-in: NEED HELP",
+        channel: c.channel,
+        status: "RECEIVED",
+        notes: "",
+        createdAt: iso(),
+        updatedAt: iso(),
+      });
+    persist();
+    return send(res, 201, { checkin: c });
+  }
+  if (req.method === "POST" && url.pathname === "/api/ussd") {
+    const p = await body(req);
+    if (!p.sessionId || !p.phoneNumber)
+      return send(res, 400, { error: "sessionId and phoneNumber required." });
+    return send(res, 200, await handleUssdCore(p));
+  }
+  if (req.method === "POST" && url.pathname === "/api/sms/inbound") {
+    const p = await body(req);
+    try {
+      return send(res, 200, {
+        reply: await handleSmsCore(p),
+        simulated: AT_MODE !== "live",
+      });
+    } catch (e) {
+      return send(res, 400, { error: e.message });
+    }
+  }
+  if (req.method === "POST" && url.pathname === "/api/sos/update") {
+    const p = await body(req),
+      s = db.sos.find((x) => x.id === p.id);
+    if (!s) return send(res, 404, { error: "SOS not found" });
+    if (
+      ![
+        "ACKNOWLEDGED",
+        "ASSIGNED",
+        "RESPONDING",
+        "ASSISTANCE_COMPLETED",
+        "CLOSED",
+      ].includes(p.status)
+    )
+      return send(res, 400, { error: "Invalid status" });
+    s.status = p.status;
+    s.updatedAt = iso();
+    if (p.notes) s.notes = String(p.notes).slice(0, 500);
+    audit(`SOS ${p.status}`, p.actor || "Unknown", s.id);
+    persist();
+    return send(res, 200, { sos: s });
+  }
+  if (req.method === "POST" && url.pathname === "/api/rewards") {
+    const p = await body(req),
+      i = db.incidents.find((x) => x.id === p.incidentId);
+    if (!i) return send(res, 404, { error: "Incident not found" });
+    if (i.status !== "VERIFIED")
+      return send(res, 409, {
+        error: "Only VERIFIED incidents can be rewarded.",
+      });
+    const amount = Number(p.amount);
+    if (!Number.isFinite(amount) || amount < 0 || amount > 50000)
+      return send(res, 400, { error: "Amount must be between 0 and 50000." });
+    const tx = {
+      id: ref("RW"),
+      reference: ref("REV"),
+      reporter: i.reporter,
+      incidentId: i.id,
+      amount,
+      currency: "UGX airtime",
+      status: "PENDING_REVIEW",
+      createdAt: iso(),
+    };
+    db.rewards.unshift(tx);
+    audit("Reward queued", p.actor || "Unknown", tx.reference);
+    persist();
+    return send(res, 201, { transaction: tx });
+  }
+  if (req.method === "GET" && url.pathname === "/api/integrations/status") {
+    const base = process.env.PUBLIC_BASE_URL || "";
+    const sandboxConfigured = !!(
+      (process.env.AT_SANDBOX_USERNAME || process.env.AT_USERNAME) &&
+      (process.env.AT_SANDBOX_API_KEY || process.env.AT_API_KEY)
+    );
+    const liveConfigured = !!(
+      process.env.AT_LIVE_USERNAME &&
+      process.env.AT_LIVE_API_KEY &&
+      process.env.AT_LIVE_USERNAME.toLowerCase() !== "sandbox"
+    );
+    const configured =
+      AT_MODE === "live"
+        ? liveConfigured
+        : AT_MODE === "sandbox" && sandboxConfigured;
+    const liveRecipients = (process.env.AT_LIVE_RECIPIENTS || "")
+      .split(",")
+      .map((number) => number.trim())
+      .filter((number) => /^\+[1-9]\d{7,14}$/.test(number));
+    return send(res, 200, {
+      mode: AT_MODE,
+      configured,
+      sandboxConfigured,
+      liveConfigured,
+      username:
+        AT_MODE === "live"
+          ? process.env.AT_LIVE_USERNAME || ""
+          : process.env.AT_SANDBOX_USERNAME || process.env.AT_USERNAME || "",
+      voiceNumber: process.env.AT_VOICE_NUMBER || "",
+      liveRecipientCount: liveRecipients.length,
+      liveAutoNotify: process.env.AT_LIVE_AUTO_NOTIFY === "true",
+      liveAutoVoice: process.env.AT_LIVE_AUTO_VOICE === "true",
+      liveControlConfigured: !!process.env.AT_LIVE_CONTROL_TOKEN,
+      baseUrl: base,
+      callbackTokenConfigured: !!process.env.AT_CALLBACK_TOKEN,
+      autoReply:
+        AT_MODE === "live"
+          ? process.env.AT_LIVE_AUTO_REPLY === "true"
+          : process.env.AT_AUTO_REPLY === "true",
+      callbacks: {
+        ussd: base
+          ? `${base}/callbacks/ussd${process.env.AT_CALLBACK_TOKEN ? `?token=${encodeURIComponent(process.env.AT_CALLBACK_TOKEN)}` : ""}`
+          : "",
+        smsIncoming: base
+          ? `${base}/callbacks/sms/incoming${process.env.AT_CALLBACK_TOKEN ? `?token=${encodeURIComponent(process.env.AT_CALLBACK_TOKEN)}` : ""}`
+          : "",
+        smsDelivery: base
+          ? `${base}/callbacks/sms/delivery${process.env.AT_CALLBACK_TOKEN ? `?token=${encodeURIComponent(process.env.AT_CALLBACK_TOKEN)}` : ""}`
+          : "",
+        voice: base
+          ? `${base}/callbacks/voice${process.env.AT_CALLBACK_TOKEN ? `?token=${encodeURIComponent(process.env.AT_CALLBACK_TOKEN)}` : ""}`
+          : "",
+        voiceStatus: base
+          ? `${base}/callbacks/voice/status${process.env.AT_CALLBACK_TOKEN ? `?token=${encodeURIComponent(process.env.AT_CALLBACK_TOKEN)}` : ""}`
+          : "",
+      },
+    });
+  }
+  if (req.method === "POST" && url.pathname === "/api/integrations/sms/send") {
+    if (requireLiveControl(req, res)) return;
+    const p = await body(req),
+      to = String(p.to || "").trim(),
+      message = String(p.message || "").trim();
+    if (!/^\+[1-9]\d{7,14}$/.test(to) || !message || message.length > 500)
+      return send(res, 400, {
+        error:
+          "Enter a valid international phone number and a message up to 500 characters.",
+      });
+    if (!["sandbox", "live"].includes(AT_MODE))
+      return send(res, 400, {
+        error:
+          "Set AT_MODE=sandbox or AT_MODE=live in the server environment to send through Africa’s Talking. Simulator mode does not send.",
+      });
+    const endpoint =
+      AT_MODE === "live"
+        ? "https://api.africastalking.com/version1/messaging"
+        : "https://api.sandbox.africastalking.com/version1/messaging";
+    const result = await atRequest(endpoint, {
+      to,
+      message,
+      ...(p.from || (AT_MODE === "live" ? process.env.AT_LIVE_SENDER_ID : "")
+        ? { from: String(p.from || process.env.AT_LIVE_SENDER_ID).slice(0, 20) }
+        : {}),
+    });
+    const entry = {
+      id: crypto.randomUUID(),
+      channel: "SMS",
+      to,
+      message,
+      mode: AT_MODE,
+      status: "PROVIDER_RESPONSE",
+      result,
+      createdAt: iso(),
+    };
+    db.notifications.unshift(entry);
+    persist();
+    return send(res, 200, {
+      mode: AT_MODE,
+      providerResult: result,
+      record: entry,
+      warning:
+        AT_MODE === "sandbox"
+          ? "Sandbox SMS is delivered to the Africa’s Talking simulator, not a handset."
+          : "Live SMS was submitted to Africa’s Talking and may be billable.",
+    });
+  }
+  if (
+    req.method === "POST" &&
+    url.pathname === "/api/integrations/voice/call"
+  ) {
+    if (requireLiveControl(req, res)) return;
+    const p = await body(req),
+      to = String(p.to || "").trim(),
+      message = String(
+        p.message ||
+          "WildGuard safety alert. Please check your safety instructions.",
+      ).slice(0, 500);
+    if (!/^\+[1-9]\d{7,14}$/.test(to))
+      return send(res, 400, {
+        error:
+          "Enter a valid international phone number, such as +2567XXXXXXXX.",
+      });
+    if (AT_MODE !== "live")
+      return send(res, 400, {
+        error:
+          "Africa’s Talking currently states Voice Sandbox is not operational. Use the browser voice preview, or configure live Voice with a test number/account to call a handset.",
+      });
+    if (!process.env.AT_VOICE_NUMBER)
+      return send(res, 400, {
+        error:
+          "Set AT_VOICE_NUMBER to your Africa’s Talking Voice test number first.",
+      });
+    const voiceCallback = new URL(
+      `${process.env.PUBLIC_BASE_URL || "http://localhost"}/callbacks/voice`,
+    );
+    if (process.env.AT_CALLBACK_TOKEN)
+      voiceCallback.searchParams.set("token", process.env.AT_CALLBACK_TOKEN);
+    voiceCallback.searchParams.set("message", message);
+    const result = await atRequest("https://voice.africastalking.com/call", {
+      from: process.env.AT_VOICE_NUMBER,
+      to,
+      callbackUrl: voiceCallback.toString(),
+    });
+    const entry = {
+      id: crypto.randomUUID(),
+      channel: "VOICE",
+      to,
+      message,
+      mode: AT_MODE,
+      status: "API_ACCEPTED",
+      simulated: false,
+      result,
+      createdAt: iso(),
+    };
+    db.notifications.unshift(entry);
+    persist();
+    return send(res, 200, {
+      mode: AT_MODE,
+      providerResult: result,
+      record: entry,
+      warning:
+        "Africa’s Talking accepted the API request; check callbacks and provider logs to confirm call outcome.",
+    });
+  }
+  if (req.method === "GET" && url.pathname === "/api/bootstrap")
+    return send(res, 200, {
+      incidents: db.incidents,
+      sos: db.sos,
+      notifications: db.notifications,
+      checkins: db.checkins,
+      rewards: db.rewards,
+      audit: db.audit,
+      zones: db.zones,
+      contacts: db.contacts,
+      mode: AT_MODE,
+    });
+  if (req.method === "GET" && url.pathname === "/api/incidents")
+    return send(res, 200, db.incidents);
+  if (req.method === "POST" && url.pathname === "/api/incidents") {
+    const p = await body(req);
+    const i = createIncident(p, p.channel || "PWA");
+    return send(res, 201, { incident: i, receipt: "RECEIVED_BY_SERVER" });
+  }
+  const match = url.pathname.match(
+    /^\/api\/incidents\/([^/]+)\/(verify|reject|escalate|resolve|ack)$/,
+  );
+  if (req.method === "POST" && match) {
+    if (
+      ["verify", "escalate"].includes(match[2]) &&
+      (process.env.AT_LIVE_AUTO_NOTIFY === "true" ||
+        process.env.AT_LIVE_AUTO_VOICE === "true") &&
+      requireLiveControl(req, res)
+    )
+      return;
+    const p = await body(req),
+      id = decodeURIComponent(match[1]),
+      i = db.incidents.find((x) => x.id === id);
+    if (!i) return send(res, 404, { error: "Incident not found" });
+    const action = match[2],
+      actor = p.actor || "Demo ranger";
+    if (action === "verify") {
+      i.status = "VERIFIED";
+      i.verifiedBy = actor;
+      i.verificationNotes = String(
+        p.notes || "Verified by authorized demo responder",
+      ).slice(0, 500);
+      const n = await notify(i, i.severity === "CRITICAL");
+      i.lastNotificationId = n.id;
+    }
+    if (action === "reject") i.status = "REJECTED";
+    if (action === "escalate") {
+      i.status = "ESCALATED";
+      const n = await notify(i, true);
+      i.lastNotificationId = n.id;
+    }
+    if (action === "resolve") i.status = "RESOLVED";
+    if (action === "ack") i.acknowledgedBy = actor;
+    i.updatedAt = iso();
+    audit(`Incident ${action}`, actor, id);
+    persist();
+    return send(res, 200, {
+      incident: i,
+      notifications: db.notifications.filter((n) => n.incidentId === id),
+    });
+  }
+  if (req.method === "POST" && url.pathname === "/api/ussd") {
+    const p = await body(req);
+    let message = "",
+      continueSession = true;
+    const session = p.sessionId || crypto.randomUUID(),
+      text = String(p.text || "")
+        .split("*")
+        .filter(Boolean),
+      step = text.length,
+      last = text.at(-1) || "";
+    if (!last) {
+      message =
+        "WILDGUARD ACCESS\n1. Report wildlife hazard\n2. Report wildlife sighting\n3. Report environmental hazard\n4. Emergency SOS\n5. SAFE check-in\n6. Check report status\n7. Help";
+    } else if (step === 1 && last === "4") {
+      const s = {
+        id: ref("SOS"),
+        name: `Phone ${String(p.phoneNumber || "").slice(-4)}`,
+        park: "Queen Elizabeth National Park",
+        zone: "Mweya Peninsula",
+        category: "Emergency SOS",
+        channel: "USSD",
+        status: "RECEIVED",
+        createdAt: iso(),
+        notes: "",
+      };
+      db.sos.unshift(s);
+      audit("SOS received by USSD", s.name, s.id);
+      persist();
+      message = `SOS received. Reference ${s.id}. Responders will be notified when available.`;
+      continueSession = false;
+    } else if (step === 1 && last === "5") {
+      const c = {
+        id: ref("SAFE"),
+        user: `Phone ${String(p.phoneNumber || "").slice(-4)}`,
+        status: "I AM SAFE",
+        channel: "USSD",
+        zone: "Not provided",
+        createdAt: iso(),
+      };
+      db.checkins.unshift(c);
+      persist();
+      message = `SAFE check-in recorded. Ref ${c.id}.`;
+      continueSession = false;
+    } else if (step === 1 && last === "6") {
+      message = "Enter incident reference to check status.";
+    } else if (step === 2 && text[0] === "6") {
+      const i = db.incidents.find((x) => x.id === last);
+      message = i
+        ? `${i.id}: ${i.status}. ${i.type}, ${i.zone}.`
+        : "Report not found. Check the reference and try again.";
+      continueSession = false;
+    } else if (step === 1 && ["1", "2", "3"].includes(last)) {
+      message = "Select park:\n1. Queen Elizabeth\n2. Murchison Falls";
+    } else if (step === 2 && ["1", "2", "3"].includes(text[0])) {
+      message =
+        "Select area:\n1. Kasenyi Track\n2. Mweya Peninsula\n3. Paraa Ferry Approach\n4. North Bank Trail";
+    } else if (step === 3) {
+      message = "Describe briefly (or enter severity LOW, MEDIUM, HIGH):";
+    } else if (step === 4) {
+      message = "Submit this report?\n1. Confirm\n2. Cancel";
+    } else if (step === 5 && last === "2") {
+      message = "Report cancelled. No incident was submitted.";
+      continueSession = false;
+    } else if (step === 5 && last === "1") {
+      const type =
+        text[0] === "2"
+          ? "Wildlife sighting"
+          : text[0] === "3"
+            ? "Environmental hazard"
+            : "Dangerous wildlife encounter";
+      const park =
+        text[1] === "2"
+          ? "Murchison Falls National Park"
+          : "Queen Elizabeth National Park";
+      const areas = [
+        "Kasenyi Track",
+        "Mweya Peninsula",
+        "Paraa Ferry Approach",
+        "North Bank Trail",
+      ];
+      const zone = areas[Math.max(0, Math.min(3, Number(text[2]) - 1))];
+      const result = createIncident(
+        {
+          type,
+          park,
+          zone,
+          description: text[3] || "Reported by USSD user",
+          severity: /^(LOW|MEDIUM|HIGH|CRITICAL)$/i.test(text[3] || "")
+            ? (text[3] || "").toUpperCase()
+            : "MEDIUM",
+          reporter: `USSD ${String(p.phoneNumber || "").slice(-4)}`,
+        },
+        "USSD",
+      );
+      message = `Report received by WildGuard. Ref ${result.id}. It is pending verification.`;
+      continueSession = false;
+    } else {
+      message = "Invalid choice. Start again and choose a listed option.";
+      continueSession = false;
+    }
+    db.ussdSessions.unshift({
+      session,
+      phone: String(p.phoneNumber || ""),
+      text: p.text || "",
+      response: message,
+      at: iso(),
+    });
+    persist();
+    return send(res, 200, {
+      response: `${continueSession ? "CON" : "END"} ${message}`,
+      sessionId: session,
+    });
+  }
+  if (req.method === "POST" && url.pathname === "/api/sms/inbound") {
+    if (
+      ((AT_MODE === "live"
+        ? process.env.AT_LIVE_AUTO_REPLY === "true"
+        : process.env.AT_AUTO_REPLY === "true") ||
+        process.env.AT_LIVE_AUTO_NOTIFY === "true" ||
+        process.env.AT_LIVE_AUTO_VOICE === "true") &&
+      requireLiveControl(req, res)
+    )
+      return;
+    const p = await body(req),
+      from = String(p.from || ""),
+      text = String(p.text || "").trim(),
+      parts = text.toUpperCase().split(/\s+/),
+      cmd = parts[0],
+      authorized = (process.env.AT_VERIFIER_NUMBERS || "")
+        .split(",")
+        .map((x) => x.trim())
+        .includes(from);
+    let reply = "Unknown command. Send HELP for options.";
+    if (cmd === "HELP")
+      reply =
+        "WildGuard demo: VERIFY WGREF, ACK WGREF, STATUS WGREF, SAFE, SOS.";
+    else if (cmd === "SAFE") {
+      db.checkins.unshift({
+        id: ref("SAFE"),
+        user: from,
+        status: "I AM SAFE",
+        channel: "SMS",
+        zone: "Not provided",
+        createdAt: iso(),
+      });
+      reply = "Your SAFE check-in is recorded.";
+    } else if (cmd === "SOS") {
+      const s = {
+        id: ref("SOS"),
+        name: from,
+        park: "Unknown",
+        zone: "Unknown",
+        category: "SMS SOS",
+        channel: "SMS",
+        status: "RECEIVED",
+        createdAt: iso(),
+        notes: "",
+      };
+      db.sos.unshift(s);
+      reply = `SOS received. Ref ${s.id}.`;
+    } else if (["VERIFY", "ACK", "STATUS"].includes(cmd)) {
+      const i = db.incidents.find((x) => x.id === parts[1]);
+      if (!i) reply = "Incident reference not found.";
+      else if (cmd === "STATUS")
+        reply = `${i.id}: ${i.status}. ${i.type} near ${i.zone}.`;
+      else if (!authorized)
+        reply = "This sender is not authorized for responder actions.";
+      else {
+        if (cmd === "VERIFY") {
+          i.status = "VERIFIED";
+          i.verifiedBy = "Authorized SMS verifier";
+          i.verificationNotes = "Verified by inbound SMS command";
+          await notify(i, i.severity === "CRITICAL");
+        } else {
+          i.acknowledgedBy = from;
+        }
+        reply = `${i.id} updated: ${cmd}.`;
+        audit(`Incident ${cmd} by SMS`, from, i.id);
+      }
+    }
+    db.smsLog.unshift({
+      id: crypto.randomUUID(),
+      from,
+      text,
+      reply,
+      simulated: DEMO,
+      createdAt: iso(),
+    });
+    persist();
+    return send(res, 200, { reply, simulated: DEMO });
+  }
+  if (req.method === "POST" && url.pathname === "/api/sos") {
+    if (
+      (process.env.AT_LIVE_AUTO_NOTIFY === "true" ||
+        process.env.AT_LIVE_AUTO_VOICE === "true") &&
+      requireLiveControl(req, res)
+    )
+      return;
+    const p = await body(req);
+    const s = {
+      id: ref("SOS"),
+      name: String(p.name || "Anonymous"),
+      park: p.park || "Unknown",
+      zone: p.zone || "Unknown",
+      category: p.category || "Emergency assistance",
+      channel: p.channel || "PWA",
+      status: "RECEIVED",
+      createdAt: iso(),
+      notes: "",
+      lat: p.lat ?? null,
+      lng: p.lng ?? null,
+    };
+    db.sos.unshift(s);
+    audit("SOS request received", s.name, s.id);
+    await notify(
+      {
+        id: s.id,
+        severity: "HIGH",
+        type: "SOS request",
+        park: s.park,
+        zone: s.zone,
+        description: s.category,
+      },
+      true,
+    );
+    persist();
+    return send(res, 201, { sos: s, receipt: "RECEIVED_BY_SERVER" });
+  }
+  if (req.method === "POST" && url.pathname === "/api/checkins") {
+    const p = await body(req);
+    const c = {
+      id: ref("SAFE"),
+      user: String(p.user || "Anonymous"),
+      status: p.status === "NEED_HELP" ? "I NEED HELP" : "I AM SAFE",
+      channel: p.channel || "PWA",
+      zone: p.zone || "Not provided",
+      createdAt: iso(),
+    };
+    db.checkins.unshift(c);
+    if (req.method === "POST" && url.pathname === "/api/guests/login") {
+      const p = await body(req);
+      const guest = db.guests.find((g) => g.id === p.guestId);
+      if (!guest)
+        return send(res, 404, {
+          error:
+            "Guest not found. Ask lodge staff to add you to config/guests.json.",
+        });
+      return send(res, 200, { guest });
+    }
+    if (c.status === "I NEED HELP") {
+      const s = {
+        id: ref("SOS"),
+        name: c.user,
+        park: p.park || "Unknown",
+        zone: c.zone,
+        category: "Check-in requested help",
+        channel: c.channel,
+        status: "RECEIVED",
+        createdAt: iso(),
+        notes: "",
+      };
+      db.sos.unshift(s);
+    }
+    persist();
+    return send(res, 201, { checkin: c });
+  }
+  if (req.method === "POST" && url.pathname === "/api/sos/update") {
+    const p = await body(req),
+      s = db.sos.find((x) => x.id === p.id);
+    if (!s) return send(res, 404, { error: "SOS not found" });
+    s.status = p.status;
+    s.notes = p.notes || s.notes;
+    s.updatedAt = iso();
+    audit(`SOS ${p.status}`, p.actor || "Demo security", s.id);
+    persist();
+    return send(res, 200, { sos: s });
+  }
+  if (req.method === "POST" && url.pathname === "/api/rewards") {
+    const p = await body(req),
+      i = db.incidents.find((x) => x.id === p.incidentId);
+    if (!i || i.status !== "VERIFIED")
+      return send(res, 400, {
+        error: "Only verified reports may be considered for rewards.",
+      });
+    const t = {
+      id: ref("RW"),
+      reporter: i.reporter,
+      incidentId: i.id,
+      amount: Math.max(0, Math.min(50000, Number(p.amount) || 5000)),
+      currency: "UGX airtime",
+      status: "SIMULATED — ADMIN REVIEW",
+      reference: ref("SIM-AT"),
+      createdAt: iso(),
+    };
+    db.rewards.unshift(t);
+    audit(
+      "Reward queued for administrative review",
+      p.actor || "Demo admin",
+      t.id,
+    );
+    persist();
+    return send(res, 201, { transaction: t });
+  }
+  send(res, 404, { error: "Route not found" });
+};
+async function invokeApi(pathname, payload) {
+  const { Readable } = require("node:stream");
+  const req = Readable.from([JSON.stringify(payload)]);
+  req.method = "POST";
+  req.headers = {
+    "content-type": "application/json",
+    "x-live-control-token": process.env.AT_LIVE_CONTROL_TOKEN || "",
+  };
+  let status = 200,
+    raw = "";
+  const res = {
+    writeHead(code) {
+      status = code;
+    },
+    end(value) {
+      raw = String(value || "");
+    },
+  };
+  await api(req, res, new URL(pathname, "http://localhost"));
+  let result = {};
+  try {
+    result = JSON.parse(raw);
+  } catch {}
+  if (status >= 400)
+    throw new Error(result.error || "Callback processing failed");
+  return result;
+}
+function callbackAllowed(url) {
+  const token = process.env.AT_CALLBACK_TOKEN;
+  if (AT_MODE === "live" && !token) return false;
+  return !token || url.searchParams.get("token") === token;
+}
+async function callback(req, res, url) {
+  if (!callbackAllowed(url)) {
+    res.writeHead(401, { "Content-Type": "text/plain" });
+    return res.end("Unauthorized");
+  }
+  const p =
+    req.method === "GET"
+      ? Object.fromEntries(url.searchParams)
+      : await body(req);
+  if (url.pathname === "/callbacks/ussd") {
+    const result = await handleUssdCore({
+      sessionId: p.sessionId,
+      phoneNumber: p.phoneNumber,
+      text: p.text,
+    });
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+    return res.end(result.response);
+  }
+  if (url.pathname === "/callbacks/sms/incoming") {
+    let reply = await handleSmsCore({ from: p.from, text: p.text });
+    if (
+      (AT_MODE === "live"
+        ? process.env.AT_LIVE_AUTO_REPLY === "true"
+        : process.env.AT_AUTO_REPLY === "true") &&
+      ["live", "sandbox"].includes(AT_MODE)
+    ) {
+      const endpoint =
+        AT_MODE === "live"
+          ? "https://api.africastalking.com/version1/messaging"
+          : "https://api.sandbox.africastalking.com/version1/messaging";
+      const outbound = await atRequest(endpoint, {
+        to: p.from,
+        message: reply,
+        ...(AT_MODE === "live" && process.env.AT_LIVE_SENDER_ID
+          ? { from: process.env.AT_LIVE_SENDER_ID }
+          : {}),
+      });
+      db.smsLog.unshift({
+        id: crypto.randomUUID(),
+        from: "WildGuard",
+        to: p.from,
+        text: reply,
+        simulated: AT_MODE !== "live",
+        providerResult: outbound,
+        createdAt: iso(),
+      });
+      persist();
+    }
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+    return res.end("Accepted");
+  }
+  if (url.pathname === "/callbacks/sms/delivery") {
+    db.smsLog.unshift({
+      id: crypto.randomUUID(),
+      type: "delivery_callback",
+      payload: p,
+      simulated: DEMO,
+      createdAt: iso(),
+    });
+    persist();
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    return res.end("OK");
+  }
+  if (url.pathname === "/callbacks/voice/status") {
+    db.notifications.unshift({
+      id: crypto.randomUUID(),
+      channel: "VOICE",
+      status: String(
+        p.status || p.callStatus || "CALLBACK_RECEIVED",
+      ).toUpperCase(),
+      simulated: DEMO,
+      payload: p,
+      createdAt: iso(),
+    });
+    persist();
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    return res.end("OK");
+  }
+  if (url.pathname === "/callbacks/voice") {
+    const message = String(
+      url.searchParams.get("message") ||
+        p.message ||
+        "WildGuard safety alert. Please check your SMS or contact lodge reception for clear safety instructions.",
+    ).slice(0, 500);
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><Response><Say>${message.replace(/[<>&"']/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[c])}</Say><Gather numDigits="1" timeout="8"><Say>Press 1 to acknowledge this alert.</Say></Gather></Response>`;
+    res.writeHead(200, { "Content-Type": "application/xml; charset=utf-8" });
+    return res.end(xml);
+  }
+  res.writeHead(404, { "Content-Type": "text/plain" });
+  res.end("Unknown callback");
+}
+const types = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".webmanifest": "application/manifest+json",
+};
+http
+  .createServer(async (req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname.startsWith("/api/")) {
+      try {
+        return await api(req, res, url);
+      } catch (e) {
+        console.error(e);
+        return send(res, 500, { error: e.message || "Server error" });
+      }
+    }
+    if (url.pathname.startsWith("/callbacks/")) {
+      try {
+        return await callback(req, res, url);
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+        return res.end(e.message || "Callback failed");
+      }
+    }
+    if (req.method !== "GET" && req.method !== "HEAD")
+      return send(res, 405, { error: "Method not allowed" });
+    let name =
+      url.pathname === "/"
+        ? "index.html"
+        : decodeURIComponent(url.pathname).replace(/^\//, "");
+    name = path.normalize(name).replace(/^(\.\.[/\\])+/, "");
+    if (name.includes("..")) return send(res, 403, { error: "Forbidden" });
+    let file = path.join(ROOT, "public", name);
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile())
+      file = path.join(ROOT, "public", "index.html");
+    fs.readFile(file, (e, data) => {
+      if (e) {
+        res.writeHead(500);
+        return res.end("Application file unavailable");
+      }
+      res.writeHead(200, {
+        "Content-Type": types[path.extname(file)] || "application/octet-stream",
+        "Cache-Control":
+          path.basename(file) === "sw.js" ? "no-cache" : "public, max-age=300",
+      });
+      res.end(req.method === "HEAD" ? undefined : data);
+    });
+  })
+  .listen(PORT, "127.0.0.1", () =>
+    console.log(
+      `WildGuard Access running at http://localhost:${PORT} (Africa's Talking ${AT_MODE})`,
+    ),
+  );

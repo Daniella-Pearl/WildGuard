@@ -1,0 +1,16 @@
+{
+  "name": "wildguard-access",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Community-powered wildlife safety demonstration platform",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ngrok": "^5.0.0-beta.2"
+  }
+}

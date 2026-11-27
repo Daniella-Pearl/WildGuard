@@ -1,0 +1,32 @@
+[
+  {
+    "id": "G-1001",
+    "name": "Room 10",
+    "room": "10",
+    "park": "Queen Elizabeth National Park",
+    "stayType": "stay_in",
+    "checkInDate": "2026-11-25",
+    "checkOutDate": "2026-11-30",
+    "lodgingZone": "Mweya Safari Lodge"
+  },
+  {
+    "id": "G-1002",
+    "name": "Room 12",
+    "room": "12",
+    "park": "Queen Elizabeth National Park",
+    "stayType": "stay_in",
+    "checkInDate": "2026-11-24",
+    "checkOutDate": "2026-11-28",
+    "lodgingZone": "Mweya Safari Lodge"
+  },
+  {
+    "id": "G-1003",
+    "name": "Day visitor",
+    "room": null,
+    "park": "Murchison Falls National Park",
+    "stayType": "day_visit",
+    "checkInDate": "2026-11-25",
+    "checkOutDate": "2026-11-25",
+    "lodgingZone": null
+  }
+]

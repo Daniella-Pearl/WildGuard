@@ -1,0 +1,1198 @@
+const $ = (s) => document.querySelector(s),
+  esc = (s) =>
+    String(s ?? "").replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
+    );
+const uuid = () => {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+      const r = (crypto.getRandomValues(new Uint8Array(1))[0] & 15) | 0;
+      return (c === "x" ? r : (r & 3) | 8).toString(16);
+    });
+  }
+};
+const roleNames = {
+  admin: "Administrator",
+  ranger: "Ranger / verifier",
+  lodge: "Lodge manager",
+  security: "Lodge security",
+  guide: "Tour guide / driver",
+  reporter: "Community scout",
+  guest: "Tourist / guest",
+};
+const icon = {
+  Overview: "◫",
+  Incidents: "◉",
+  "Safety map": "⌖",
+  Alerts: "⚑",
+  SOS: "✚",
+  "Check-in": "✓",
+  Rewards: "◇",
+  Accessibility: "◐",
+  Messages: "✉",
+  Integration: "⌘",
+};
+const safeAccess = () => {
+  try {
+    return JSON.parse(localStorage.wgAccess || "{}") || {};
+  } catch {
+    return {};
+  }
+};
+const safeJSON = (k, f) => {
+  try {
+    return JSON.parse(localStorage[k] || "null") || f;
+  } catch {
+    return f;
+  }
+};
+let state = {
+  data: null,
+  page: "Overview",
+  role: localStorage.wgRole || null,
+  park: localStorage.wgPark || null,
+  guestId: localStorage.wgGuestId || null,
+  stayType: localStorage.wgStayType || null, // 'stay_in' | 'day_visit' | null
+  filters: {},
+  online: navigator.onLine,
+  access: safeAccess(),
+  search: "",
+  incidentFilter: "ALL",
+  liveControlToken: "",
+  mapPark: "ALL",
+  mapStatus: "ALL",
+  mapParkForGuest: "ALL", // guest's selected park on Safety map; 'ALL' = overview
+};
+const liveHeaders = () =>
+  state.liveControlToken
+    ? { "X-Live-Control-Token": state.liveControlToken }
+    : {};
+const liveActionHeaders = () =>
+  state.data?.mode === "live" && state.liveControlToken
+    ? { "X-Live-Control-Token": state.liveControlToken }
+    : {};
+const q = async (url, opts = {}) => {
+  const r = await fetch(url, {
+    ...opts,
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+  });
+  let d = {};
+  try {
+    d = await r.json();
+  } catch {}
+  if (!r.ok) throw Error(d.error || `Request failed (${r.status})`);
+  return d;
+};
+function toast(msg) {
+  const t = $("#toast");
+  t.classList.add("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove("show"), 3400);
+}
+function sayErr(e) {
+  toast(e.message || "Something went wrong. Please try again.");
+}
+async function refresh() {
+  try {
+    state.data = await q("/api/bootstrap");
+    state.online = navigator.onLine;
+    render();
+  } catch (e) {
+    state.online = navigator.onLine;
+    state.data = state.data || {
+      incidents: [],
+      sos: [],
+      notifications: [],
+      checkins: [],
+      rewards: [],
+      audit: [],
+      zones: [],
+      contacts: [],
+    };
+    render();
+    if (state.online) toast("Could not reach WildGuard server.");
+  }
+}
+function navItems(){
+  if(!state.role) return [];   // no role = no nav (login flow handles)
+  const r=state.role;
+  if(r==='guest')      return ['Overview','Safety map','Alerts','SOS','Check-in','Accessibility'];
+  if(r==='reporter')   return ['Overview','Incidents','Safety map','Rewards'];
+  if(r==='security')   return ['Overview','Alerts','SOS','Check-in'];
+  if(r==='lodge')      return ['Overview','Incidents','Safety map','Alerts','SOS','Check-in'];
+  if(r==='ranger')     return ['Overview','Incidents','Safety map','Alerts','SOS'];
+  return ['Overview','Incidents','Safety map','Alerts','SOS','Check-in','Rewards','Messages','Accessibility','Integration'];
+}
+
+const allParks=()=>[...new Set((data().zones||[]).map(z=>z.park))].sort();
+const allZonesForPark=p=>(data().zones||[]).filter(z=>z.park===p);
+const isStaff=()=>['admin','ranger','lodge','security'].includes(state.role);
+const isGuest=()=>state.role==='guest';
+const currentPark=()=>isGuest()?state.park:(state.park||null);
+
+/** Filter a list of records (incidents, sos, checkins) by the viewer's scope. */
+function scopeByPark(items){
+  if(!Array.isArray(items)) return [];
+  if(isGuest()) {
+    // Guests see ALL parks' verified incidents on Overview/Alerts.
+    // But their own park's data (SOS/checkins) is scoped to state.park.
+    return items;
+  }
+  if(!state.park) return [];        // staff with no park set see nothing
+  return items.filter(x => x.park === state.park);
+}
+
+function layout(){
+  document.body.classList.toggle('high-contrast',!!state.access.contrast);
+  document.documentElement.classList.toggle('large-text',!!state.access.large);
+  document.body.classList.toggle('reduce-motion',!!state.access.motion);
+  document.body.classList.toggle('deaf-visual',!!state.access.deaf);
+
+  // ---- Login gate ----
+  if(!state.role) {
+    $('#app').innerHTML = loginScreen();
+    return wireLogin();
+  }
+  if(!state.park) {
+    $('#app').innerHTML = parkPickerScreen();
+    return wireParkPicker();
+  }
+
+  // ---- Main shell (unchanged structure, but now park + role in topbar) ----
+  const nav=navItems();
+  const staff=isStaff();
+  const parkLabel = staff
+    ? `${esc(state.park)}`
+    : `${esc(state.park||'All parks')}`;
+  $('#app').innerHTML=`<div class="shell"><aside class="sidebar"><a class="brand" href="#"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></a><div class="nav-label">Workspace</div><nav class="nav">${nav.map(n=>`<button data-page="${n}" class="${n===state.page?'active':''}" aria-label="${n}"><span class="ico">${icon[n]||'•'}</span>${n}</button>`).join('')}</nav><div class="side-bottom"><div class="nav-label">Context</div><div class="demo-tag">● ${esc(parkLabel)}<br>Role: ${esc(roleNames[state.role])}<br>AT mode: ${esc(String(data().mode||'simulator').toUpperCase())}</div></div></aside><main class="main"><header class="topbar"><div class="crumb">WildGuard <span style="color:#b0b9b2">/</span> ${esc(state.page)} <span style="color:#b0b9b2">/</span> ${esc(state.park)}</div><div class="top-actions"><span class="online"><i class="dot ${state.online?'':'off'}"></i>${state.online?'Connected':'Offline'}</span><button class="link-btn" data-action="switch-park">Change park</button><button class="link-btn" data-action="switch-role">Change role</button><span class="avatar" aria-hidden="true">${roleNames[state.role].slice(0,1)}</span></div></header><section id="content" class="content"></section></main></div><div id="modal-root"></div>`;
+}
+
+function loginScreen(){
+  const parks=allParks();
+  return `<div class="login-shell"><div class="login-card"><div class="brand" style="padding:0 0 22px"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></div>
+    <h1 style="font:700 22px Manrope;margin:0 0 6px">Sign in</h1>
+    <p class="subtitle" style="margin:0 0 20px">Choose how you're using WildGuard. This is a demonstration — no password required.</p>
+    <div class="form-group"><label>I am a…</label><select id="login-role" class="field">${Object.entries(roleNames).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('')}</select></div>
+    <div class="form-group" style="margin-top:12px"><label>Park</label><select id="login-park" class="field">${parks.map(p=>`<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
+    <div id="guest-fields" style="display:none;margin-top:12px"><div class="form-group"><label>Your stay</label><select id="login-stay" class="field"><option value="stay_in">Staying overnight</option><option value="day_visit">Day visit</option></select></div>
+    <div class="form-group" id="room-field" style="margin-top:12px"><label>Room number</label><input id="login-room" class="field" placeholder="e.g. 10"></div></div>
+    <div class="form-actions" style="margin-top:20px"><button class="btn btn-primary" id="login-go" style="width:100%">Continue →</button></div>
+    <p class="helper" style="margin-top:16px">A demonstration workspace. Do not rely on it as a replacement for official emergency services.</p></div></div>`;
+}
+
+function wireLogin(){
+  const roleSel=$('#login-role'), parkSel=$('#login-park'), guestFields=$('#guest-fields');
+  const updateGuestFields=()=>{guestFields.style.display=roleSel.value==='guest'?'block':'none'};
+  roleSel.onchange=updateGuestFields; updateGuestFields();
+  $('#login-go').onclick=async ()=>{
+    const role=roleSel.value, park=parkSel.value;
+    state.role=role; state.park=park;
+    if(role==='guest'){
+      const stay=$('#login-stay').value, room=$('#login-room').value.trim();
+      state.stayType=stay;
+      // Find the guest in config/guests.json by room + park + stayType
+      const match=(data().guests||[]).find(g=>g.park===park && (stay==='day_visit'?g.stayType==='day_visit':(g.room===room && g.stayType==='stay_in')));
+      if(!match && stay==='stay_in'){
+        return toast('Room not found in this park. Ask lodge staff to add you, or choose Day visit.');
+      }
+      state.guestId=match?match.id:null;
+      if(stay==='stay_in' && !room){return toast('Enter your room number.');}
+    }
+    localStorage.wgRole=state.role; localStorage.wgPark=state.park;
+    if(state.stayType) localStorage.wgStayType=state.stayType;
+    if(state.guestId) localStorage.wgGuestId=state.guestId;
+    state.page='Overview'; await refresh();
+  };
+}
+
+function parkPickerScreen(){
+  const parks=allParks();
+  return `<div class="login-shell"><div class="login-card"><h1 style="font:700 22px Manrope;margin:0 0 6px">Which park?</h1><p class="subtitle" style="margin:0 0 20px">Pick the park you're working or staying in. You can change this later.</p><div class="form-group"><select id="park-pick" class="field">${parks.map(p=>`<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div><div class="form-actions" style="margin-top:20px"><button class="btn btn-primary" id="park-go" style="width:100%">Continue →</button></div></div></div>`;
+}
+function wireParkPicker(){
+  $('#park-go').onclick=async ()=>{
+    state.park=$('#park-pick').value;
+    localStorage.wgPark=state.park;
+    state.page='Overview'; await refresh();
+  };
+}
+
+function go(page) {
+  state.page = page;
+  render();
+}
+const data = () => state.data || {},
+  incidents = () => data().incidents || [],
+  sosList = () => data().sos || [];
+function badge(s) {
+  return `<span class="badge ${esc(s)}">${esc(String(s).replaceAll("_", " "))}</span>`;
+}
+function pageHead(title, sub, action = "") {
+  return `<div class="pagehead"><div><div class="eyebrow">${esc(roleNames[state.role])} workspace</div><h1>${title}</h1><div class="subtitle">${sub}</div></div>${action}</div>`;
+}
+function stats(items) {
+  return `<div class="stats">${items.map(([label, val, note, ic]) => `<article class="stat"><div class="stat-top">${label}<span class="stat-icon">${ic}</span></div><div class="stat-value">${val}</div><div class="stat-note">${note}</div></article>`).join("")}</div>`;
+}
+function incidentRows(list, limit = 6) {
+  if (!list.length)
+    return '<div class="empty">No incidents match your filters.</div>';
+  return `<div class="incident-list">${list
+    .slice(0, limit === Infinity ? undefined : limit)
+    .map(
+      (i) =>
+        `<div class="incident-row"><i class="severity-dot ${esc(i.severity)}"></i><div><div class="row-title">${esc(i.type)} · ${esc(i.id)}</div><div class="row-meta">${esc(i.park)} · ${esc(i.zone)} · ${new Date(i.createdAt).toLocaleString()}</div></div><div class="row-right">${badge(i.status)}<div class="row-meta">${esc(i.severity)}</div></div></div>`,
+    )
+    .join("")}</div>`;
+}
+function mapPreview(list){
+  const items=(list||[]).slice(0,12);
+  const zoneCoords=(zoneName,parkName)=>{
+    const z=(data().zones||[]).find(z=>z.zone===zoneName&&z.park===parkName);
+    return z?{lat:z.lat,lng:z.lng,type:z.type}:null;
+  };
+  // Map park boundaries to a normalized box: all Ugandan parks roughly span lat -1.5..4, lng 29..34
+  const LAT_MIN=-1.6, LAT_MAX=4.2, LNG_MIN=29.3, LNG_MAX=34.2;
+  const toPercent=(lat,lng)=>({
+    top: 100 - ((lat-LAT_MIN)/(LAT_MAX-LAT_MIN))*100,
+    left: ((lng-LNG_MIN)/(LNG_MAX-LNG_MIN))*100
+  });
+  return `<div class="map-card" role="img" aria-label="Schematic Uganda-wide map showing reported incidents.">
+    <div class="map-label" style="top:6%;left:2%">UGANDA</div>
+    ${items.map(i=>{const c=zoneCoords(i.zone,i.park);if(!c)return'';const p=toPercent(c.lat,c.lng);const color=i.status==='VERIFIED'?'#66896f':i.status==='RESOLVED'?'#8c9990':'#bf7541';return `<span class="pin" title="${esc(i.type)} · ${esc(i.zone)}, ${esc(i.park)}" style="left:${p.left}%;top:${p.top}%;background:${color}"><span>${i.type.includes('wildlife')||i.type.includes('Wildlife')?'♧':'!'}</span></span>`;}).join('')}
+  </div>
+  <div class="map-legend"><span class="legend-item"><i class="legend-dot"></i>Unverified</span><span class="legend-item"><i class="legend-dot green"></i>Verified</span><span class="legend-item"><i class="legend-dot gold"></i>Wildlife / other</span><span class="role-note">Schematic view · pins from real submitted records</span></div>`;
+}
+
+function dashboard() {
+  let r = state.role,
+    all = incidents(),
+    pending = all.filter((x) =>
+      ["PENDING_VERIFICATION", "UNDER_REVIEW"].includes(x.status),
+    ).length,
+    verified = all.filter((x) => x.status === "VERIFIED").length,
+    active = all.filter((x) =>
+      ["VERIFIED", "ESCALATED"].includes(x.status),
+    ).length,
+    openSOS = sosList().filter(
+      (x) => !["CLOSED", "ASSISTANCE_COMPLETED"].includes(x.status),
+    ).length;
+  let title =
+    r === "guest"
+      ? "Your safety, at a glance"
+      : r === "reporter"
+        ? "Your community reports"
+        : r === "ranger"
+          ? "Incident response desk"
+          : r === "guide"
+            ? "Route safety briefing"
+            : r === "lodge" || r === "security"
+              ? "Lodge safety overview"
+              : "Safety operations overview";
+  let act = `<button class="btn btn-primary" data-action="report">＋ Report incident</button>`;
+  let lead = pageHead(
+    title,
+    "A shared picture of wildlife activity and safety across demonstration park zones.",
+    act,
+  );
+  if (r === "guest")
+    return `${lead}<div class="banner"><div><h2>Safety information for your visit</h2><p>Current safety notices and practical next steps for guests in your zone.</p></div><button class="btn btn-gold" data-page="Accessibility">Accessibility settings</button></div>${openSOS ? `<div class="big-alert"><h3>Responder assistance is active</h3><p>${openSOS} request${openSOS === 1 ? "" : "s"} open in this demonstration environment.</p></div>` : ""}${stats(
+      [
+        [
+          "Nearby safety alerts",
+          active,
+          "Verified or escalated incidents",
+          "⚑",
+        ],
+        [
+          "Open assistance requests",
+          openSOS,
+          "Tracked in responder dashboard",
+          "✚",
+        ],
+        [
+          "Your check-ins",
+          data().checkins?.length || 0,
+          "Shared through the same service",
+          "✓",
+        ],
+        [
+          "Connection status",
+          state.online ? "Online" : "Offline",
+          state.online ? "Updates can sync" : "New requests will be queued",
+          "⌁",
+        ],
+      ],
+    )}<div class="grid-main"><article class="card"><div class="card-head"><div><div class="card-title">Safety notices</div><div class="card-sub">Verified incidents and clear guidance</div></div><button class="link-btn" data-page="Alerts">View alerts →</button></div>${incidentRows(all.filter((i) => i.status === "VERIFIED" || i.status === "ESCALATED"))}</article><article class="card"><div class="card-head"><div><div class="card-title">Quick assistance</div><div class="card-sub">Emergency coordination support</div></div></div><button class="sos-button" data-action="sos">SOS · I NEED HELP</button><p class="helper">Use only when you need urgent assistance. This platform does not replace official emergency services or trained responders.</p><button class="btn btn-outline" data-action="checkin">✓ &nbsp; I AM SAFE</button></article></div>`;
+  let kpis =
+    r === "reporter"
+      ? [
+          [
+            "My reports",
+            all.filter((i) => i.reporter.includes("Community")).length,
+            "Reports in the shared system",
+            "◉",
+          ],
+          ["Awaiting review", pending, "Reports not yet verified", "◷"],
+          [
+            "Verified reports",
+            verified,
+            "Eligibility is reviewed separately",
+            "✓",
+          ],
+          [
+            "Reward entries",
+            data().rewards?.length || 0,
+            "Simulator history",
+            "◇",
+          ],
+        ]
+      : [
+          ["Total reports", all.length, "Across PWA, USSD and SMS", "◉"],
+          ["Pending verification", pending, "Needs authorized review", "◷"],
+          ["Verified incidents", verified, "Confirmed by responders", "✓"],
+          ["Open SOS requests", openSOS, "Tracked response workflow", "✚"],
+        ];
+  return `${lead}${!state.online ? offlineBanner() : ""}${stats(kpis)}<div class="grid-main"><article class="card"><div class="card-head"><div><div class="card-title">Recent incident reports</div><div class="card-sub">Unverified reports remain clearly marked until a responder verifies them.</div></div><button class="link-btn" data-page="Incidents">View all →</button></div>${incidentRows(all)}</article><article class="card"><div class="card-head"><div><div class="card-title">Park safety map</div><div class="card-sub">Cached schematic · not live GPS or a live map</div></div><button class="link-btn" data-page="Safety map">Open →</button></div>${mapPreview()}</article></div><div class="grid-main"><article class="card"><div class="card-head"><div><div class="card-title">Reporting activity</div><div class="card-sub">Illustrative monthly volume from demo records</div></div><span class="badge">DEMO</span></div>${chart()}</article><article class="card"><div class="card-head"><div><div class="card-title">Recent activity</div><div class="card-sub">Shared incident and response events</div></div></div>${feed()}</article></div>`;
+}
+function chart() {
+  const days = ["S", "M", "T", "W", "T", "F", "S"],
+    counts = days.map(
+      (_, ix) =>
+        incidents().filter((i) => new Date(i.createdAt).getDay() === ix).length,
+    ),
+    max = Math.max(1, ...counts);
+  return `<div class="chart">${days.map((d, i) => `<div class="bar-col"><div class="bar" style="height:${Math.max(7, (counts[i] / max) * 92)}%"></div><span class="bar-label">${d}</span></div>`).join("")}</div><div class="small-muted">Bars are calculated from real submitted records; no data is fabricated.</div>`;
+}
+function feed() {
+  let items = [
+    ...incidents()
+      .slice(0, 4)
+      .map((i) => ({
+        icon: "◉",
+        title: `${i.status.replaceAll("_", " ")} · ${i.type}`,
+        sub: `${i.zone} · ${i.id}`,
+        at: i.updatedAt || i.createdAt,
+      })),
+    ...sosList()
+      .slice(0, 2)
+      .map((s) => ({
+        icon: "✚",
+        title: `SOS ${s.status.toLowerCase()}`,
+        sub: `${s.name} · ${s.id}`,
+        at: s.updatedAt || s.createdAt,
+      })),
+  ]
+    .sort((a, b) => new Date(b.at) - new Date(a.at))
+    .slice(0, 5);
+  return (
+    items
+      .map(
+        (x) =>
+          `<div class="feed-item"><div class="feed-icon">${x.icon}</div><div class="feed-copy"><strong>${esc(x.title)}</strong><div>${esc(x.sub)}</div><div class="feed-time">${new Date(x.at).toLocaleString()}</div></div></div>`,
+      )
+      .join("") || '<div class="empty">No recent activity.</div>'
+  );
+}
+function offlineBanner() {
+  let n = queueCount;
+  return `<div class="offline-banner"><strong>Offline mode.</strong> Your browser can save incident and SOS drafts locally as PENDING_SYNC. They have not reached responders until this app reconnects and the server confirms receipt. ${n ? `<b>${n} queued.</b> ` : ""}<button class="link-btn" data-action="sync">Retry sync</button></div>`;
+}
+function incidentsPage() {
+  let list = incidents()
+    .filter(
+      (i) =>
+        state.incidentFilter === "ALL" || i.status === state.incidentFilter,
+    )
+    .filter((i) =>
+      `${i.id} ${i.type} ${i.zone} ${i.park} ${i.status}`
+        .toLowerCase()
+        .includes(state.search.toLowerCase()),
+    );
+  let canVerify = ["admin", "ranger", "lodge"].includes(state.role);
+  return `${pageHead("Incident management", "One shared queue for reports submitted through PWA, USSD and SMS.", `<button class="btn btn-primary" data-action="report">＋ New report</button>`)}<div class="toolbar"><input id="search" class="field search" placeholder="Search incidents…" value="${esc(state.search)}"><select id="ifilter" class="field filter"><option value="ALL">All statuses</option>${["PENDING_VERIFICATION", "UNDER_REVIEW", "VERIFIED", "ESCALATED", "RESOLVED", "REJECTED"].map((s) => `<option ${s === state.incidentFilter ? "selected" : ""} value="${s}">${s.replaceAll("_", " ")}</option>`).join("")}</select><span class="role-note">${list.length} records · access: ${esc(roleNames[state.role])}</span></div><article class="card table-wrap"><table class="table"><thead><tr><th>Incident</th><th>Park / zone</th><th>Severity</th><th>Status</th><th>Source</th><th>Reported</th><th>Actions</th></tr></thead><tbody>${list.map((i) => `<tr><td class="main-cell">${esc(i.id)}<div class="small-muted">${esc(i.type)}</div></td><td>${esc(i.park)}<div class="small-muted">${esc(i.zone)}</div></td><td>${badge(i.severity)}</td><td>${badge(i.status)}</td><td>${esc(i.channel)}</td><td>${new Date(i.createdAt).toLocaleString()}</td><td><div class="actions">${canVerify && i.status === "PENDING_VERIFICATION" ? `<button class="btn btn-primary btn-small" data-action="verify" data-id="${esc(i.id)}">Verify</button>` : ""}${canVerify && i.status === "PENDING_VERIFICATION" ? `<button class="btn btn-outline btn-small" data-action="reject" data-id="${esc(i.id)}">Reject</button>` : ""}${canVerify && ["VERIFIED", "UNDER_REVIEW"].includes(i.status) ? `<button class="btn btn-outline btn-small" data-action="escalate" data-id="${esc(i.id)}">Escalate</button>` : ""}${i.status === "VERIFIED" ? `<button class="btn btn-outline btn-small" data-action="resolve" data-id="${esc(i.id)}">Resolve</button>` : ""}<button class="btn btn-outline btn-small" data-action="details" data-id="${esc(i.id)}">Details</button></div></td></tr>`).join("")}</tbody></table>${list.length ? "" : '<div class="empty">No incidents found.</div>'}</article><p class="helper" style="margin-top:12px">Verification and escalation are demonstration actions. Only verified incidents trigger simulated alert routing. Map locations in this demo use approximate park zone coordinates.</p>`;
+}
+function mapPage(){
+  const all=incidents().filter(i=>i.status!=='REJECTED');
+  const filtered = scopeByPark(all).filter(i=>i.status!=='REJECTED');
+  const parks = allParks();
+  const zonesForSelectedPark = state.mapParkForGuest==='ALL' ? [] : allZonesForPark(state.mapParkForGuest);
+
+  // Filter dropdown: guest → parks; staff → zones in their park
+  const parkOrZoneSelect = isGuest()
+    ? `<select class="field filter" id="mapPark"><option value="ALL">All parks</option>${parks.map(p=>`<option value="${esc(p)}" ${p===state.mapParkForGuest?'selected':''}>${esc(p)}</option>`).join('')}</select>`
+    : `<select class="field filter" id="mapZone"><option value="ALL">All ${esc(state.park)} zones</option>${allZonesForPark(state.park).map(z=>`<option value="${esc(z.zone)}">${esc(z.zone)} (${esc(z.type)})</option>`).join('')}</select>`;
+
+  const shown = (isGuest() && state.mapParkForGuest!=='ALL')
+    ? filtered.filter(i=>i.park===state.mapParkForGuest)
+    : filtered;
+
+  return `${pageHead('Safety map','Schematic park view. Interactive map with pins and your location arrives in the next update.')}
+    <div class="offline-banner"><strong>${state.online?'Synchronized records':'Cached / offline'}.</strong> Guests see every park; staff see only their assigned park. An interactive map (incident pins + your location) is coming in the next release.</div>
+    <article class="card">${mapPreview(shown)}
+      <div class="toolbar" style="margin-top:15px">${parkOrZoneSelect}<select class="field filter" id="mapStatus"><option value="ALL">All statuses</option>${['PENDING_VERIFICATION','VERIFIED','ESCALATED','RESOLVED'].map(s=>`<option value="${s}" ${s===state.mapStatus?'selected':''}>${s.replaceAll('_',' ')}</option>`).join('')}</select></div>
+    </article>
+    <article class="card" style="margin-top:14px"><div class="card-title">Incident locations</div>${incidentRows(shown,Infinity)}</article>`;
+}
+
+function alertsPage() {
+  let list = incidents().filter((i) =>
+    ["VERIFIED", "ESCALATED"].includes(i.status),
+  );
+  let notes = data().notifications || [];
+  return `${pageHead("Safety alerts", "Only verified or escalated incidents are presented as active safety alerts.")}<div class="offline-banner"><strong>Notification delivery:</strong> SMS and Voice entries are simulator records, not real deliveries. Connected users receive visual in-app status; browser push is not enabled in this demo.</div>${list.map((i) => `<div class="big-alert"><h3>${esc(i.severity)} · ${esc(i.type)} · ${esc(i.id)}</h3><p><b>Location:</b> ${esc(i.park)}, ${esc(i.zone)}<br>${esc(i.description)}<br><b>Action:</b> Follow local ranger or lodge instructions. Contact reception or a trained responder for help.</p><div class="helper">Verified by ${esc(i.verifiedBy || "authorized responder")} · ${new Date(i.updatedAt || i.createdAt).toLocaleString()}</div><button class="btn btn-outline btn-small" data-action="ack" data-id="${esc(i.id)}">Acknowledge alert</button></div>`).join("") || '<div class="card empty">No verified active alerts.</div>'}<article class="card" style="margin-top:14px"><div class="card-head"><div><div class="card-title">Notification activity</div><div class="card-sub">Delivery status records from the integration adapter</div></div></div>${notes.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Channel</th><th>Incident</th><th>Recipients</th><th>Delivery</th><th>Queued at</th></tr></thead><tbody>${notes.map((n) => `<tr><td>${n.channel}${n.simulated ? '<div class="small-muted">Simulator</div>' : ""}</td><td>${esc(n.incidentId)}</td><td>${esc(n.recipients?.join(", ") || "None configured")}</td><td>${badge(n.status)}</td><td>${new Date(n.createdAt).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty">No notification records yet. Verifying an incident creates simulator delivery records.</div>'}</article>`;
+}
+function sosPage() {
+  let list = sosList(),
+    canAct = ["admin", "ranger", "lodge", "security"].includes(state.role);
+  return `${pageHead("Emergency response", "Track assistance requests and record each responder handoff.", `<button class="btn btn-danger" data-action="sos">＋ Request assistance</button>`)}<div class="offline-banner"><strong>Coordination support only.</strong> WildGuard does not replace official emergency services, UWA systems, trained rangers, or medical responders. Offline SOS requests remain on this device until synchronized.</div><article class="card table-wrap"><table class="table"><thead><tr><th>Request</th><th>Guest / reporter</th><th>Location</th><th>Category</th><th>Channel</th><th>Status</th><th>Response</th></tr></thead><tbody>${list
+    .map(
+      (s) =>
+        `<tr><td class="main-cell">${esc(s.id)}<div class="small-muted">${new Date(s.createdAt).toLocaleString()}</div></td><td>${esc(s.name)}</td><td>${esc(s.park)}<div class="small-muted">${esc(s.zone)}</div></td><td>${esc(s.category)}</td><td>${esc(s.channel)}</td><td>${badge(s.status)}</td><td>${
+          canAct && !["CLOSED", "ASSISTANCE_COMPLETED"].includes(s.status)
+            ? `<select class="field filter sos-status" data-id="${esc(s.id)}"><option>${esc(s.status)}</option>${[
+                "ACKNOWLEDGED",
+                "ASSIGNED",
+                "RESPONDING",
+                "ASSISTANCE_COMPLETED",
+                "CLOSED",
+              ]
+                .filter((x) => x !== s.status)
+                .map((x) => `<option>${x}</option>`)
+                .join("")}</select>`
+            : esc(s.notes || "—")
+        }</td></tr>`,
+    )
+    .join(
+      "",
+    )}</tbody></table>${list.length ? "" : '<div class="empty">No SOS requests.</div>'}</article><p class="helper" style="margin-top:12px">For Deaf guests, lodge staff may configure a physical reception assistance procedure. The software can notify designated staff; it cannot physically alert a guest at their door.</p>`;
+}
+function checkinPage() {
+  let rows = data().checkins || [];
+  return `${pageHead("Safety check-in", "Guests can confirm they are safe or ask a responder for help.")}<div class="grid-main"><article class="card"><div class="card-title">Your status</div><p class="card-sub">Your check-in is recorded in this shared demonstration workspace.</p><div class="actions" style="margin-top:17px"><button class="btn btn-primary" data-action="checkin">✓ I AM SAFE</button><button class="btn btn-danger" data-action="needhelp">I NEED HELP</button></div></article><article class="card"><div class="card-title">Basic-phone alternatives</div><p class="helper">USSD *384*WILDGUARD# → choose SAFE check-in. Or SMS <b>SAFE</b> to your configured service number. These channels require cellular network coverage; they do not require mobile internet.</p><button class="btn btn-outline btn-small" data-page="Integration">Try USSD simulator</button></article></div><article class="card table-wrap"><div class="card-head"><div><div class="card-title">Recent check-ins</div><div class="card-sub">Guest details are limited to authorized lodge and responder roles in a production deployment.</div></div></div><table class="table"><thead><tr><th>Reference</th><th>User</th><th>Status</th><th>Zone</th><th>Channel</th><th>Recorded</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${esc(x.id)}</td><td>${esc(x.user)}</td><td>${x.status === "I AM SAFE" ? '<span class="badge">SAFE</span>' : '<span class="badge HIGH">NEEDS HELP</span>'}</td><td>${esc(x.zone)}</td><td>${esc(x.channel)}</td><td>${new Date(x.createdAt).toLocaleString()}</td></tr>`).join("")}</tbody></table>${rows.length ? "" : '<div class="empty">No check-ins have been recorded.</div>'}</article>`;
+}
+function rewardsPage() {
+  let list = data().rewards || [],
+    can = ["admin", "ranger"].includes(state.role);
+  return `${pageHead("Community rewards", "A verified report may be reviewed for an airtime reward under policy.", can && incidents().some((i) => i.status === "VERIFIED") ? '<button class="btn btn-primary" data-action="reward">◇ Review reward</button>' : "")}<div class="offline-banner"><strong>Simulator mode.</strong> Reward records below are simulated or awaiting administrative review; no airtime has been transferred.</div>${stats(
+    [
+      ["Transactions", list.length, "All recorded reward requests", "◇"],
+      [
+        "Simulated / review",
+        list.filter((x) => x.status !== "COMPLETED").length,
+        "No real payout shown",
+        "◷",
+      ],
+      [
+        "Eligible reports",
+        incidents().filter((x) => x.status === "VERIFIED").length,
+        "Verification is required",
+        "✓",
+      ],
+      ["Policy", "Review", "Duplicate and policy checks required", "⚖"],
+    ],
+  )}<article class="card table-wrap"><table class="table"><thead><tr><th>Reference</th><th>Reporter</th><th>Verified report</th><th>Reward</th><th>Status</th><th>Date</th></tr></thead><tbody>${list.map((x) => `<tr><td>${esc(x.reference || x.id)}</td><td>${esc(x.reporter)}</td><td>${esc(x.incidentId)}</td><td>${Number(x.amount).toLocaleString()} ${esc(x.currency)}</td><td>${badge(x.status)}</td><td>${new Date(x.createdAt).toLocaleString()}</td></tr>`).join("")}</tbody></table>${list.length ? "" : '<div class="empty">No reward transactions yet.</div>'}</article>`;
+}
+function accessPage() {
+  let opts = [
+    [
+      "deaf",
+      "Deaf / hard-of-hearing visual-first alerts",
+      "Strengthen alert borders, contrast, and pulse animation on critical notices. No sound is required.",
+    ],
+    [
+      "contrast",
+      "High contrast",
+      "Increase contrast across text, borders, and controls.",
+    ],
+    [
+      "large",
+      "Large text",
+      "Use a larger text scale throughout the interface.",
+    ],
+    ["motion", "Reduced motion", "Reduce interface transitions and movement."],
+  ];
+  return `${pageHead("Accessibility profile", "Configure clear, visual-first safety information for this device.")}<article class="card"><div class="card-title">Notification and display preferences</div>${opts.map(([key, title, desc]) => `<div class="setting-row"><div><div class="row-title">${title}</div><div class="row-meta">${desc}</div></div><input class="toggle access-toggle" aria-label="${title}" type="checkbox" data-key="${key}" ${state.access[key] ? "checked" : ""}></div>`).join("")}</article><article class="card" style="margin-top:14px"><div class="card-title">Visual emergency preview</div><div class="big-alert" style="margin-top:14px"><h3>⚠ HIGH · Wildlife near Kasenyi Track</h3><p>Elephants have been verified near the southern junction. Avoid the track and follow ranger instructions. Ask lodge reception for assistance.</p><button class="btn btn-outline btn-small" data-action="ack">Acknowledge</button> <button class="btn btn-danger btn-small" data-page="SOS">Request assistance</button></div><div class="helper">SMS can provide readable alert details. Voice is never the only channel. Lodge staff must follow a configured physical assistance process when a guest requests it.</div></article>`;
+}
+
+
+function settingsPage() {
+  return `${pageHead("Workspace settings", "Demonstration controls and local profile preferences.")}<article class="card"><div class="card-title">Active demo role</div><p class="card-sub">Switch roles from the top bar to preview permitted workflows. This role picker is for local demonstration only and is not production authentication.</p><div style="max-width:340px;margin-top:15px"><select id="roleSelect2" class="field">${Object.entries(
+    roleNames,
+  )
+    .map(
+      ([k, v]) =>
+        `<option value="${k}" ${k === state.role ? "selected" : ""}>${esc(v)}</option>`,
+    )
+    .join(
+      "",
+    )}</select></div></article><article class="card" style="margin-top:14px"><div class="card-title">Platform limits</div><ul class="helper" style="line-height:2"><li>Records submitted through the app are persisted in a local JSON store.</li><li>No real Africa's Talking traffic or airtime is sent in simulator mode.</li><li>USSD and SMS require cellular coverage; offline PWA drafts wait for internet sync.</li><li>Production authentication, PostgreSQL and geographic map tiles require deployment configuration.</li></ul></article>`;
+}
+
+
+function integrationPage() {
+  return `${pageHead("Africa’s Talking channels", "Use Sandbox callbacks or configure Live SMS and Voice APIs.")}<div class="offline-banner"><strong>Know which environment is active.</strong> AT Sandbox USSD/SMS use the AT web or Android simulator, not real handset delivery. Africa’s Talking currently reports Voice Sandbox is not operational; use the browser voice preview or an approved live Voice test number for an actual phone call.</div><article class="card"><div class="card-head"><div><div class="card-title">Server integration status</div><div class="card-sub">Credentials stay on the server; this page displays configuration status only.</div></div><button class="btn btn-outline btn-small" data-action="at-refresh">Refresh</button></div><div id="at-status"><div class="helper">Loading integration configuration…</div></div><div class="form-group" style="margin-top:14px"><label for="live-control-token">Live action token</label><input id="live-control-token" class="field" type="password" autocomplete="off" placeholder="Enter AT_LIVE_CONTROL_TOKEN"><span class="helper">Kept in this tab memory only; required for live sends and configured automatic alerts.</span></div></article><div class="grid-main" style="margin-top:14px"><article class="card"><div class="card-head"><div><div class="card-title">USSD simulator</div><div class="card-sub">Local test tool; AT USSD callbacks use the same menu handler.</div></div></div><div class="form-group"><label>Demo phone number</label><input id="ussd-phone" class="field" placeholder="+2567XXXXXXXX"></div><div id="ussd-log" class="ussd-log" aria-live="polite"><div class="ussd-message">Welcome. Start a session to see the WildGuard menu.</div></div><div class="actions" style="margin-top:12px"><input id="ussd-choice" class="field" style="max-width:90px" inputmode="numeric" placeholder="Choice"><button class="btn btn-primary" data-action="ussd-send">Send</button><button class="btn btn-outline" data-action="ussd-reset">Restart</button></div></article><article class="card"><div class="card-head"><div><div class="card-title">Inbound SMS command simulator</div><div class="card-sub">The public /callbacks/sms/incoming webhook accepts Africa’s Talking form posts.</div></div></div><div class="form-group"><label>Sender number</label><input id="sms-from" class="field" placeholder="+2567XXXXXXXX"></div><div class="form-group" style="margin-top:10px"><label>Message</label><input id="sms-text" class="field" placeholder="VERIFY WG-2402"></div><button class="btn btn-primary" style="margin-top:11px" data-action="sms-send">Simulate inbound SMS</button><div id="sms-reply" class="helper" style="margin-top:12px"></div><p class="helper">For AT Sandbox two-way SMS, configure its incoming-message callback and set <code>AT_AUTO_REPLY=true</code> on the server to send the command reply back into its simulator.</p></article></div><div class="grid-main"><article class="card"><div class="card-title">Send an Africa’s Talking SMS</div><p class="card-sub">Sandbox messages go to the simulator; Live messages can reach real phones and may incur charges.</p><form id="at-sms-form"><div class="form-group" style="margin-top:12px"><label>Recipient number, international format</label><input class="field" name="to" placeholder="+2567XXXXXXXX" required></div><div class="form-group" style="margin-top:10px"><label>Approved sender ID / shortcode (if assigned)</label><input class="field" name="from" maxlength="20" placeholder="Optional; use only an AT-approved sender"></div><div class="form-group" style="margin-top:10px"><label>Message</label><textarea class="field" name="message" maxlength="500" required>WildGuard demo alert: test message only.</textarea></div><button class="btn btn-primary" style="margin-top:11px">Send using configured AT mode</button></form><div id="at-sms-result" class="helper" style="margin-top:10px"></div></article><article class="card"><div class="card-title">Voice demo</div><p class="card-sub">Preview speech on this device or place a live test call to an authorized number.</p><button class="btn btn-outline" data-action="voice-preview">▶ Play browser voice preview</button><p class="helper">This preview uses the device’s built-in speech engine. It is not an Africa’s Talking call.</p><form id="at-voice-form"><div class="form-group" style="margin-top:12px"><label>Handset number (E.164)</label><input class="field" name="to" placeholder="+2567XXXXXXXX" required></div><div class="form-group" style="margin-top:10px"><label>Spoken safety message</label><textarea class="field" name="message" maxlength="500">WildGuard safety alert. Please check your safety instructions and contact lodge reception if you need help.</textarea></div><button class="btn btn-danger" style="margin-top:11px">Place configured live Voice call</button></form><div id="at-voice-result" class="helper" style="margin-top:10px"></div></article></div><article class="card" style="margin-top:14px"><div class="card-title">Connect the Africa’s Talking simulator</div><ol class="helper" style="line-height:1.9"><li>Run this server and expose it at a public HTTPS URL so Africa’s Talking can reach its webhooks.</li><li>In your AT Sandbox app, set the USSD channel callback to the displayed USSD URL; set the two-way SMS incoming callback to the SMS URL.</li><li>Use the AT web/Android simulator and its registered virtual numbers. USSD reports and SMS commands write to this same dashboard database.</li><li>For a real handset, use an approved Uganda live USSD code/shortcode and real SMS service. This may involve provider approval and charges.</li><li>For real Voice calls, request/configure an AT Voice test number, switch server mode to live, and use only a handset whose owner agreed to the test.</li></ol><p class="helper">USSD/SMS callback traffic requires cellular service in deployment. Sandbox simulator interaction uses the AT simulator rather than delivering messages to a handset.</p></article>`;
+}
+function render() {
+  layout();
+  let c = $("#content");
+  let views = {
+    Overview: dashboard,
+    Incidents: incidentsPage,
+    "Safety map": mapPage,
+    Alerts: alertsPage,
+    SOS: sosPage,
+    "Check-in": checkinPage,
+    Rewards: rewardsPage,
+    Accessibility: accessPage,
+    Settings: settingsPage,
+    Integration: integrationPage,
+  };
+  c.innerHTML = (views[state.page] || dashboard)();
+  wire();
+}
+function wire() {
+  $("#search")?.addEventListener("input", (e) => {
+    state.search = e.target.value;
+    const pos = e.target.selectionStart;
+    render();
+    $("#search")?.focus();
+    $("#search")?.setSelectionRange(pos, pos);
+  });
+  $("#ifilter")?.addEventListener("change", (e) => {
+    state.incidentFilter = e.target.value;
+    render();
+  });
+  $("#roleSelect2")?.addEventListener("change", (e) => {
+    state.role = e.target.value;
+    localStorage.wgRole = state.role;
+    if (!navItems().includes(state.page)) state.page = navItems()[0];
+    render();
+  });
+  document.querySelectorAll(".access-toggle").forEach(
+    (x) =>
+      (x.onchange = () => {
+        state.access[x.dataset.key] = x.checked;
+        localStorage.wgAccess = JSON.stringify(state.access);
+        render();
+      }),
+  );
+  document.querySelectorAll(".sos-status").forEach(
+    (x) =>
+      (x.onchange = async () => {
+        try {
+          await q("/api/sos/update", {
+            method: "POST",
+            body: JSON.stringify({
+              id: x.dataset.id,
+              status: x.value,
+              actor: roleNames[state.role],
+            }),
+          });
+          toast("Response status recorded.");
+          refresh();
+        } catch (e) {
+          sayErr(e);
+        }
+      }),
+  );
+  $("#mapPark")?.addEventListener("change", (e) => {
+    state.mapPark = e.target.value;
+    render();
+  });
+  $("#mapStatus")?.addEventListener("change", (e) => {
+    state.mapStatus = e.target.value;
+    render();
+  });
+  if (state.page === "Integration") {
+    const tokenField = $("#live-control-token");
+    if (tokenField) {
+      tokenField.value = state.liveControlToken;
+      tokenField.oninput = (e) => {
+        state.liveControlToken = e.target.value;
+      };
+    }
+    loadAtStatus();
+    $("#at-sms-form")?.addEventListener("submit", sendAtSms);
+    $("#at-voice-form")?.addEventListener("submit", sendAtVoice);
+  }
+}
+function modal(title, content) {
+  document.body.classList.add("modal-open");
+  modal._prevFocus = document.activeElement;
+  $("#modal-root").innerHTML =
+    `<div class="modal-backdrop" id="backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><h2 id="modal-title">${title}</h2><button class="x" data-close aria-label="Close">✕</button></div>${content}</section></div>`;
+  $("#backdrop").onclick = (e) => {
+    if (e.target.id === "backdrop") closeModal();
+  };
+  $("[data-close]").onclick = closeModal;
+  const focusable = () =>
+    [
+      ...document.querySelectorAll(
+        ".modal button, .modal input, .modal select, .modal textarea, .modal a[href]",
+      ),
+    ].filter((x) => !x.disabled);
+  const first = focusable()[0];
+  if (first) setTimeout(() => first.focus(), 30);
+  $(".modal").addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const f = focusable();
+    if (!f.length) return;
+    const a = f[0],
+      z = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === a) {
+      e.preventDefault();
+      z.focus();
+    } else if (!e.shiftKey && document.activeElement === z) {
+      e.preventDefault();
+      a.focus();
+    }
+  });
+}
+function closeModal() {
+  document.body.classList.remove("modal-open");
+  $("#modal-root").innerHTML = "";
+  try {
+    modal._prevFocus?.focus();
+  } catch {}
+}
+function parkSelectHTML(name, selected = "") {
+  const parks = [
+    ...new Set((data().zones || []).map((z) => z.park).filter(Boolean)),
+  ];
+  if (!parks.length)
+    return `<select class="field" name="${name}" disabled><option value="">No parks configured</option></select>`;
+  return `<select class="field" name="${name}">${parks.map((p) => `<option ${p === selected ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>`;
+}
+function reportModal() {
+  const zones = data().zones || [],
+    parks = [...new Set(zones.map((z) => z.park).filter(Boolean))],
+    park = parks[0] || "",
+    noZones = !zones.length;
+  const zoneOptions = zones
+    .filter((z) => z.park === park)
+    .map((z) => `<option>${esc(z.zone)}</option>`)
+    .join("");
+  modal(
+    "Report a safety incident",
+    `${noZones ? '<div class="offline-banner"><strong>No zones configured.</strong> Ask the administrator to set up <code>config/zones.json</code>.</div>' : ""}<form id="report-form"><div class="form-grid"><div class="form-group"><label>Report type *</label><select name="type" class="field" required><option>Dangerous wildlife encounter</option><option>Wildlife near lodge</option><option>Wildlife near settlement</option><option>Dangerous road crossing</option><option>Trail obstruction</option><option>Flooding</option><option>Damaged infrastructure</option><option>Environmental hazard</option><option>General emergency</option><option>Wildlife sighting</option></select></div><div class="form-group"><label>Severity</label><select name="severity" class="field"><option>MEDIUM</option><option>LOW</option><option>HIGH</option><option>CRITICAL</option></select></div><div class="form-group"><label>Park *</label>${parkSelectHTML("park", park).replace("<select ", '<select id="park-select" ')}</div><div class="form-group"><label>Zone *</label><select name="zone" id="zone-select" class="field" required ${noZones ? "disabled" : ""}>${zoneOptions || '<option value="">No zones</option>'}</select></div><div class="form-group"><label>Wildlife species, if known</label><input name="species" class="field" placeholder="e.g. elephant"></div><div class="form-group"><label>Reporter display name</label><input name="reporter" class="field"></div><div class="form-group full"><label>Description *</label><textarea name="description" class="field" required maxlength="1000" placeholder="What did you observe? Share practical details without approaching wildlife."></textarea><span class="helper">Do not approach animals or enter restricted areas to collect evidence.</span></div><div class="form-group full"><label>Location permission</label><button type="button" class="btn btn-outline btn-small" id="gps-btn">⌖ Use my location</button><span class="helper" id="gps-note">Optional. Uses device GPS only after you grant permission.</span><input type="hidden" name="lat"><input type="hidden" name="lng"></div></div><div class="form-actions"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary" type="submit" ${noZones ? "disabled" : ""}>Save report</button></div></form>`,
+  );
+  $("#park-select").onchange = () => {
+    $("#zone-select").innerHTML =
+      zones
+        .filter((z) => z.park === $("#park-select").value)
+        .map((z) => `<option>${esc(z.zone)}</option>`)
+        .join("") || '<option value="">No zones</option>';
+  };
+  $("#gps-btn").onclick = () => {
+    if (!navigator.geolocation) {
+      $("#gps-note").textContent = "GPS is not available on this device.";
+      return;
+    }
+    $("#gps-note").textContent = "Requesting location permission…";
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        $("[name=lat]").value = p.coords.latitude;
+        $("[name=lng]").value = p.coords.longitude;
+        $("#gps-note").textContent = "Location added to this report.";
+      },
+      (e) =>
+        ($("#gps-note").textContent =
+          e.code === 1
+            ? "Location permission denied. You can still select a zone."
+            : "Could not get location. You can still select a zone."),
+      { timeout: 8000 },
+    );
+  };
+  $("#report-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const p = Object.fromEntries(new FormData(e.target));
+    p.lat = p.lat ? +p.lat : null;
+    p.lng = p.lng ? +p.lng : null;
+    p.clientId = uuid();
+    p.channel = "PWA";
+    const b = e.target.querySelector("[type=submit]");
+    b.disabled = true;
+    b.textContent = state.online ? "Submitting…" : "Saving offline…";
+    try {
+      if (!navigator.onLine) throw new TypeError("offline");
+      const d = await q("/api/incidents", {
+        method: "POST",
+        body: JSON.stringify(p),
+      });
+      closeModal();
+      toast(`Report received by server · ${d.incident.id}`);
+      await refresh();
+    } catch (err) {
+      if (!navigator.onLine || err instanceof TypeError) {
+        await queueItem({ kind: "incident", payload: p });
+        closeModal();
+        toast(`Saved locally as PENDING_SYNC · ${p.clientId.slice(0, 8)}`);
+        render();
+      } else {
+        b.disabled = false;
+        b.textContent = "Save report";
+        sayErr(err);
+      }
+    }
+  };
+}
+function sosModal() {
+  modal(
+    "Request emergency assistance",
+    `<div class="offline-banner"><strong>${state.online ? "Connected" : "Offline"}:</strong> ${state.online ? "Your SOS is sent to the shared responder queue after you submit." : "This request stays on this device until sync; responders have not received it."}</div><form id="sos-form"><div class="form-grid"><div class="form-group"><label>Your name / room (optional)</label><input class="field" name="name" placeholder="Guest · Room 12"></div><div class="form-group"><label>Park</label>${parkSelectHTML("park")}</div><div class="form-group"><label>Zone / lodge</label><input class="field" name="zone" placeholder="Your current area"></div><div class="form-group"><label>Type of assistance</label><select class="field" name="category"><option>Urgent assistance needed</option><option>Medical assistance</option><option>Wildlife safety concern</option><option>Physical reception assistance requested</option><option>Other emergency</option></select></div></div><p class="helper">WildGuard supports coordination and does not replace official emergency services or trained responders.</p><div class="form-actions"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-danger" type="submit">Send SOS request</button></div></form>`,
+  );
+  $("#sos-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const p = Object.fromEntries(new FormData(e.target));
+    p.channel = "PWA";
+    p.clientId = uuid();
+    const b = e.target.querySelector("[type=submit]");
+    b.disabled = true;
+    b.textContent = "Sending…";
+    try {
+      if (navigator.geolocation) {
+        const pos = await new Promise((resolve) =>
+          navigator.geolocation.getCurrentPosition(
+            resolve,
+            () => resolve(null),
+            { timeout: 3500 },
+          ),
+        );
+        if (pos) {
+          p.lat = pos.coords.latitude;
+          p.lng = pos.coords.longitude;
+        }
+      }
+      if (!navigator.onLine) throw new TypeError("offline");
+      const d = await q("/api/sos", {
+        method: "POST",
+        body: JSON.stringify(p),
+      });
+      closeModal();
+      toast(`SOS received by server · ${d.sos.id}`);
+      await refresh();
+    } catch (err) {
+      if (!navigator.onLine || err instanceof TypeError) {
+        await queueItem({ kind: "sos", payload: p });
+        closeModal();
+        toast(
+          "SOS saved locally as PENDING_SYNC. It has not reached responders.",
+        );
+        await refresh();
+      } else {
+        b.disabled = false;
+        b.textContent = "Send SOS request";
+        sayErr(err);
+      }
+    }
+  };
+}
+async function act(kind, id) {
+  if (kind === "report") return reportModal();
+  if (kind === "sos") return sosModal();
+  if (kind === "voice-preview") return localVoicePreview();
+  if (kind === "at-refresh") return loadAtStatus();
+  if (kind === "needhelp") {
+    const payload = {
+      user: roleNames[state.role],
+      status: "NEED_HELP",
+      channel: "PWA",
+      clientId: uuid(),
+    };
+    try {
+      if (!navigator.onLine) throw new TypeError("offline");
+      await q("/api/checkins", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      toast("Help request recorded in responder queue.");
+      refresh();
+    } catch (err) {
+      if (!navigator.onLine || err instanceof TypeError) {
+        await queueItem({ kind: "checkin", payload });
+        toast("Help request saved locally; it has not reached responders.");
+      } else sayErr(err);
+    }
+    return;
+  }
+  if (kind === "checkin") {
+    const payload = {
+      user: roleNames[state.role],
+      status: "I AM SAFE",
+      channel: "PWA",
+      zone: "Guest selected zone",
+      clientId: uuid(),
+    };
+    try {
+      if (!navigator.onLine) throw new TypeError("offline");
+      await q("/api/checkins", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      toast("SAFE check-in recorded by server.");
+      refresh();
+    } catch (err) {
+      if (!navigator.onLine || err instanceof TypeError) {
+        await queueItem({ kind: "checkin", payload });
+        toast("Check-in saved locally; it has not reached responders.");
+      } else sayErr(err);
+    }
+    return;
+  }
+  if (kind === "sync") return syncQueue();
+  if (["verify", "reject", "escalate", "resolve", "ack"].includes(kind)) {
+    if (!navigator.onLine) {
+      toast("Responder actions need a connection.");
+      return;
+    }
+    try {
+      let notes = "";
+      if (kind === "verify") {
+        notes = prompt("Verification notes (optional):", "") ?? null;
+        if (notes === null) return;
+      }
+      if (kind === "ack") {
+        toast("Alert acknowledged in this demo view.");
+        return;
+      }
+      await q(`/api/incidents/${encodeURIComponent(id)}/${kind}`, {
+        method: "POST",
+        body: JSON.stringify({ actor: roleNames[state.role], notes }),
+        headers: liveActionHeaders(),
+      });
+      toast(`Incident ${kind} action recorded.`);
+      await refresh();
+    } catch (e) {
+      sayErr(e);
+    }
+    return;
+  }
+  if (kind === "details") {
+    let i = incidents().find((x) => x.id === id);
+    if (i)
+      modal(
+        esc(i.type),
+        `<div class="helper">${badge(i.status)} &nbsp; ${badge(i.severity)}</div><p><b>${esc(i.id)}</b> · ${esc(i.park)} / ${esc(i.zone)}</p><p>${esc(i.description)}</p><p class="helper">Reporter: ${esc(i.reporter)} · Channel: ${esc(i.channel)}<br>Submitted: ${new Date(i.createdAt).toLocaleString()}<br>${i.verifiedBy ? `Verified by ${esc(i.verifiedBy)}` : "Awaiting authorized verification"}</p>${i.verificationNotes ? `<div class="offline-banner">${esc(i.verificationNotes)}</div>` : ""}<div class="form-actions"><button class="btn btn-outline" data-close>Close</button></div>`,
+      );
+    return;
+  }
+  if (kind === "reward") return rewardModal();
+  if (kind === "ussd-send") return ussdSend();
+  if (kind === "ussd-reset") {
+    ussdReset();
+    return;
+  }
+  if (kind === "sms-send") return smsSend();
+}
+function rewardModal() {
+  let options = incidents().filter((i) => i.status === "VERIFIED");
+  if (!options.length) {
+    toast("There are no verified reports available for review.");
+    return;
+  }
+  modal(
+    "Review an airtime reward",
+    `<div class="offline-banner"><strong>Simulation only.</strong> This creates a pending review record; it will not send airtime.</div><form id="reward-form"><div class="form-group"><label>Verified report *</label><select class="field" name="incidentId">${options.map((i) => `<option value="${esc(i.id)}">${esc(i.id)} · ${esc(i.type)} · ${esc(i.zone)}</option>`).join("")}</select></div><div class="form-group" style="margin-top:12px"><label>Proposed amount (UGX)</label><input class="field" type="number" name="amount" min="0" max="50000" value="5000"></div><div class="form-actions"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary">Queue for review</button></div></form>`,
+  );
+  $("#reward-form").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      let d = await q("/api/rewards", {
+        method: "POST",
+        body: JSON.stringify({
+          ...Object.fromEntries(new FormData(e.target)),
+          actor: roleNames[state.role],
+        }),
+      });
+      closeModal();
+      toast(`Queued for admin review · ${d.transaction.reference}`);
+      await refresh();
+    } catch (e) {
+      sayErr(e);
+    }
+  };
+}
+let ussdSession = uuid(),
+  ussdText = "",
+  ussdEnded = false;
+function ussdReset() {
+  ussdSession = uuid();
+  ussdText = "";
+  ussdEnded = false;
+  $("#ussd-log").innerHTML =
+    '<div class="ussd-message">Welcome. Start a session to see the WildGuard menu.</div>';
+  $("#ussd-choice").value = "";
+}
+async function ussdSend() {
+  let input = $("#ussd-choice"),
+    v = input.value.trim();
+  if (!v && !ussdText) {
+    v = "";
+  } else if (!v) {
+    toast("Enter a menu choice or response.");
+    return;
+  }
+  let next = ussdText ? `${ussdText}*${v}` : v;
+  let log = $("#ussd-log");
+  log.innerHTML += `<div class="ussd-user">${esc(v || "Dial session")}</div>`;
+  input.value = "";
+  try {
+    let d = await q("/api/ussd", {
+      method: "POST",
+      body: JSON.stringify({
+        sessionId: ussdSession,
+        phoneNumber: $("#ussd-phone").value,
+        text: next,
+      }),
+    });
+    const resp = String(d.response || "");
+    const cont = resp.startsWith("CON");
+    const out = cont
+      ? resp.slice(4)
+      : resp.startsWith("END")
+        ? resp.slice(4)
+        : resp;
+    log.innerHTML += `<div class="ussd-message">${esc(out).replaceAll("\n", "<br>")}</div>`;
+    log.scrollTop = log.scrollHeight;
+    ussdText = cont ? next : "";
+    ussdEnded = !cont;
+    if (!cont) toast("USSD session ended. Restart for another session.");
+  } catch (e) {
+    sayErr(e);
+  }
+}
+async function smsSend() {
+  try {
+    let d = await q("/api/sms/inbound", {
+      method: "POST",
+      body: JSON.stringify({
+        from: $("#sms-from").value,
+        text: $("#sms-text").value,
+      }),
+    });
+    $("#sms-reply").textContent =
+      `${d.simulated ? "[SIMULATED] " : ""}${d.reply}`;
+    await refresh();
+  } catch (e) {
+    sayErr(e);
+  }
+}
+async function loadAtStatus() {
+  let root = $("#at-status");
+  if (!root) return;
+  try {
+    let s = await q("/api/integrations/status");
+    const callbacks = s.callbacks;
+    root.innerHTML = `<div class="stats" style="margin:0 0 12px"><div class="stat"><div class="stat-top">Server mode</div><div class="stat-value" style="font-size:20px">${esc(s.mode.toUpperCase())}</div><div class="stat-note">${s.mode === "live" ? "Live provider APIs may incur charges." : "No live handset traffic in Sandbox."}</div></div><div class="stat"><div class="stat-top">Active credentials</div><div class="stat-value" style="font-size:20px">${s.configured ? "Ready" : "Missing"}</div><div class="stat-note">${s.configured ? `Username: ${esc(s.username)}` : "Configure credentials for the selected mode"}</div></div><div class="stat"><div class="stat-top">Voice test number</div><div class="stat-value" style="font-size:17px">${esc(s.voiceNumber || "Not set")}</div><div class="stat-note">Required for real handset calls</div></div><div class="stat"><div class="stat-top">Callback protection</div><div class="stat-value" style="font-size:17px">${s.callbackTokenConfigured ? "Token set" : "No token"}</div><div class="stat-note">Use a random callback token in public deployment</div></div></div><div class="helper"><b>Credential readiness:</b> Sandbox ${s.sandboxConfigured ? "ready" : "missing"} · Live ${s.liveConfigured ? "ready" : "missing"}<br><b>Automatic live SMS alerts:</b> ${s.liveAutoNotify ? "enabled" : "disabled"} · ${s.liveRecipientCount} valid live recipient(s)<br><b>Automatic live Voice alerts:</b> ${s.liveAutoVoice ? "enabled" : "disabled"}<br><b>Live action token:</b> ${s.liveControlConfigured ? "configured" : "missing"}<br><b>Auto SMS reply:</b> ${s.autoReply ? "enabled" : "disabled"}<br><br><b>Callback URLs</b><br>${Object.entries(
+      callbacks,
+    )
+      .map(
+        ([k, v]) =>
+          `${esc(k)}: <code>${esc(v || "Set PUBLIC_BASE_URL to display")}</code>`,
+      )
+      .join("<br>")}</div>`;
+  } catch (e) {
+    root.textContent = e.message;
+  }
+}
+async function sendAtSms(e) {
+  e.preventDefault();
+  let target = $("#at-sms-result");
+  if (
+    String(state.data?.mode || "").toLowerCase() === "live" &&
+    !confirm(
+      "Send a real SMS through the Live Africa’s Talking account? The recipient may receive it and charges may apply.",
+    )
+  )
+    return;
+  try {
+    target.textContent =
+      "Submitting to the configured Africa’s Talking environment…";
+    let result = await q("/api/integrations/sms/send", {
+      method: "POST",
+      body: JSON.stringify(Object.fromEntries(new FormData(e.target))),
+      headers: liveActionHeaders(),
+    });
+    target.textContent = `${result.mode.toUpperCase()} · ${result.warning} Provider response: ${JSON.stringify(result.providerResult)}`;
+    toast("SMS request received a provider response.");
+  } catch (err) {
+    target.textContent = err.message;
+  }
+}
+async function sendAtVoice(e) {
+  e.preventDefault();
+  let target = $("#at-voice-result");
+  if (
+    String(state.data?.mode || "").toLowerCase() === "live" &&
+    !confirm(
+      "Place a Voice call using the configured Africa’s Talking live account? The recipient may receive a real call and provider charges may apply.",
+    )
+  )
+    return;
+  try {
+    target.textContent = "Submitting the call request…";
+    let result = await q("/api/integrations/voice/call", {
+      method: "POST",
+      body: JSON.stringify(Object.fromEntries(new FormData(e.target))),
+      headers: liveActionHeaders(),
+    });
+    target.textContent = `${result.warning} Provider response: ${JSON.stringify(result.providerResult)}`;
+    toast("Voice API request accepted for processing.");
+  } catch (err) {
+    target.textContent = err.message;
+  }
+}
+function localVoicePreview() {
+  let message =
+    "WildGuard safety alert. Please check your safety instructions and contact lodge reception if you need help.";
+  if (!("speechSynthesis" in window)) {
+    toast("This device does not provide browser speech.");
+    return;
+  }
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(message));
+  toast("Playing on-device preview; no phone call was placed.");
+}
+let queueCount = 0;
+const openDB = () =>
+  new Promise((resolve, reject) => {
+    let r = indexedDB.open("wildguard-offline", 1);
+    r.onupgradeneeded = () =>
+      r.result.createObjectStore("queue", { keyPath: "id" });
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+async function queueItem(item) {
+  let dbi = await openDB();
+  let tx = dbi.transaction("queue", "readwrite");
+  tx.objectStore("queue").put({
+    id: item.payload.clientId || uuid(),
+    ...item,
+    queuedAt: new Date().toISOString(),
+  });
+  await new Promise((res, rej) => {
+    tx.oncomplete = res;
+    tx.onerror = () => rej(tx.error);
+  });
+  await updateQueueCount();
+}
+async function getQueue() {
+  let dbi = await openDB();
+  return new Promise((res, rej) => {
+    let r = dbi.transaction("queue").objectStore("queue").getAll();
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function deleteQueue(id) {
+  let dbi = await openDB();
+  return new Promise((res, rej) => {
+    let tx = dbi.transaction("queue", "readwrite");
+    tx.objectStore("queue").delete(id);
+    tx.oncomplete = res;
+    tx.onerror = () => rej(tx.error);
+  });
+}
+async function updateQueueCount() {
+  try {
+    queueCount = (await getQueue()).length;
+  } catch {
+    queueCount = 0;
+  }
+}
+async function syncQueue() {
+  if (!navigator.onLine) {
+    toast("Still offline. Queued reports remain on this device.");
+    return;
+  }
+  let list = await getQueue();
+  if (!list.length) {
+    toast("No pending items to synchronize.");
+    return;
+  }
+  let ok = 0,
+    fail = 0;
+  for (const item of list) {
+    try {
+      const payload = {
+        ...item.payload,
+        clientId: item.payload.clientId || item.id,
+      };
+      if (item.kind === "incident")
+        await q("/api/incidents", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      else if (item.kind === "sos")
+        await q("/api/sos", { method: "POST", body: JSON.stringify(payload) });
+      else if (item.kind === "checkin")
+        await q("/api/checkins", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      await deleteQueue(item.id);
+      ok++;
+    } catch {
+      fail++;
+    }
+  }
+  await updateQueueCount();
+  await refresh();
+  toast(
+    `${ok} item${ok === 1 ? "" : "s"} confirmed by server${fail ? `; ${fail} still pending` : ""}.`,
+  );
+}
+document.addEventListener("click", (e) => {
+  const close = e.target.closest("[data-close]"),
+    page = e.target.closest("[data-page]"),
+    action = e.target.closest("[data-action]");
+  if (close) {
+    e.preventDefault();
+    closeModal();
+  } else if (page) {
+    e.preventDefault();
+    go(page.dataset.page);
+  } else if (action) {
+    e.preventDefault();
+    act(action.dataset.action, action.dataset.id);
+  }
+});
+window.addEventListener("online", () => {
+  state.online = true;
+  syncQueue();
+});
+window.addEventListener("offline", () => {
+  state.online = false;
+  render();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeModal();
+});
+async function init() {
+  await updateQueueCount();
+  await refresh();
+  if ("serviceWorker" in navigator)
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  if (navigator.onLine && queueCount) syncQueue();
+  document.addEventListener("visibilitychange", () => {
+    if (
+      document.visibilityState === "visible" &&
+      navigator.onLine &&
+      queueCount
+    )
+      syncQueue();
+  });
+}
+init();

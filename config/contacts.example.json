@@ -1,0 +1,14 @@
+[
+  {
+    "name": "Ranger Desk",
+    "phone": "+256700000000",
+    "zone": "Zone A",
+    "role": "ranger"
+  },
+  {
+    "name": "Lodge Security",
+    "phone": "+256700000000",
+    "zone": "Zone B",
+    "role": "security"
+  }
+]
