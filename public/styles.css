@@ -68,8 +68,36 @@ body.deaf-visual .badge.ESCALATED { font-weight: 800; letter-spacing: .6px; }
   body.deaf-visual .big-alert { animation: none; }
 }
 .login-shell { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--cream); }
+.login-screen { background: linear-gradient(135deg, rgb(12 35 26 / 62%), rgb(12 35 26 / 28%)), url('/image.png') center / cover no-repeat; }
 .login-card { width: min(440px, 100%); background: white; border: 1px solid var(--line); border-radius: 14px; padding: 28px; box-shadow: var(--shadow); }
 .login-card h1 { font: 700 22px Manrope; }
+.home-screen { min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; position: relative; isolation: isolate; overflow: hidden; color: #fff; padding: 0 clamp(24px, 7vw, 108px); background: #173c30 url('/image.png') center 48% / cover no-repeat; }
+.home-screen::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgb(9 28 21 / 86%) 0%, rgb(11 36 26 / 68%) 47%, rgb(9 28 21 / 18%) 100%), linear-gradient(0deg, rgb(8 25 20 / 45%), transparent 32%); }
+.home-header { width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 27px 0; border-bottom: 1px solid rgb(255 255 255 / 20%); }
+.home-brand { display: inline-flex; align-items: center; gap: 11px; color: white; }
+.home-brand .brandmark { background: #315d49; color: #e7d29c; }
+.home-brand strong { display: block; font: 700 16px Manrope, sans-serif; letter-spacing: .2px; }
+.home-brand small { display: block; margin-top: 2px; color: #d0dbd1; font-size: 9px; letter-spacing: 2px; }
+.btn-light { background: rgb(255 255 255 / 10%); border: 1px solid rgb(255 255 255 / 48%); color: #fff; padding: 10px 16px; }
+.btn-light:hover { background: rgb(255 255 255 / 20%); }
+.home-hero { flex: 1; width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 32px; padding: 70px 0 90px; }
+.home-copy { width: min(650px, 100%); }
+.home-kicker { display: inline-flex; align-items: center; gap: 10px; color: #e3d39f; font-size: 10px; font-weight: 700; letter-spacing: 2.4px; }
+.home-kicker::before { content: ""; width: 26px; height: 1px; background: #e3d39f; }
+.home-copy h1 { margin: 22px 0 18px; font: 600 clamp(42px, 6.2vw, 76px)/1.02 Manrope, sans-serif; letter-spacing: -2.7px; }
+.home-copy h1 em { color: #e3d39f; font-style: normal; }
+.home-copy p { width: min(480px, 100%); margin: 0; color: #e0e9e2; font-size: clamp(14px, 1.5vw, 17px); line-height: 1.75; }
+.btn-home-cta { margin-top: 30px; padding: 15px 21px; background: #e0ca8d; color: #23382c; font-size: 13px; box-shadow: 0 8px 30px rgb(0 0 0 / 15%); }
+.btn-home-cta:hover { background: #f0dda5; }
+.home-note { display: flex; align-items: center; gap: 9px; margin-top: 27px; color: #d7e1d8; font-size: 11px; }
+.home-note-dot { width: 7px; height: 7px; border-radius: 50%; background: #c4d69d; box-shadow: 0 0 0 4px rgb(196 214 157 / 15%); }
+.home-side-note { display: flex; align-items: center; gap: 12px; margin-top: 200px; color: rgb(255 255 255 / 80%); font-size: 10px; line-height: 1.7; letter-spacing: .6px; text-transform: uppercase; }
+.home-side-line { width: 32px; height: 1px; background: #e3d39f; }
+.home-footer { display: flex; justify-content: space-between; gap: 15px; padding: 19px 0; border-top: 1px solid rgb(255 255 255 / 20%); color: rgb(255 255 255 / 70%); font-size: 9px; letter-spacing: 1.4px; }
+.home-footer span:last-child { letter-spacing: .3px; text-transform: none; }
+.login-back { border: 0; background: transparent; color: var(--forest2); font-size: 11px; font-weight: 700; padding: 0; margin-bottom: 20px; }
+.park-empty { padding: 14px; border: 1px solid #e8d8ad; border-radius: 9px; background: #fcf8ed; color: #695a36; font-size: 12px; line-height: 1.6; }
+@media(max-width:700px) { .home-screen { padding: 0 22px; background-position: 58% center; } .home-screen::before { background: linear-gradient(90deg, rgb(9 28 21 / 83%), rgb(9 28 21 / 43%)), linear-gradient(0deg, rgb(8 25 20 / 42%), transparent 40%); } .home-header { padding: 19px 0; } .home-hero { align-items: flex-start; flex-direction: column; justify-content: center; padding: 55px 0 65px; } .home-copy h1 { letter-spacing: -1.8px; } .home-side-note { margin: 0; } .home-footer { font-size: 8px; } }
 
 .calendar { border: 1px solid #e3e8e3; border-radius: 10px; padding: 10px; }
 .cal-head { font-weight: 700; margin-bottom: 8px; }

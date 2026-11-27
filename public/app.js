@@ -52,6 +52,7 @@ const safeAccess = () => {
 let state = {
   data: null,
   page: "Overview",
+  showSignIn: false,
   role: localStorage.wgRole || null,
   park: localStorage.wgPark || null,
   guestId: localStorage.wgGuestId || null,
@@ -201,7 +202,10 @@ function navItems() {
 }
 
 const allParks = () =>
-  [...new Set((data().zones || []).map((z) => z.park))].sort();
+  [...new Set([
+    ...(data().zones || []).map((z) => z.park),
+    ...(data().guests || []).map((guest) => guest.park),
+  ].filter(Boolean))].sort();
 const allZonesForPark = (p) => (data().zones || []).filter((z) => z.park === p);
 const isStaff = () =>
   ["admin", "ranger", "lodge", "security"].includes(state.role);
@@ -230,8 +234,8 @@ function layout() {
   document.body.classList.toggle("deaf-visual", !!state.access.deaf);
 
   if (!state.role) {
-    $("#app").innerHTML = loginScreen();
-    return wireLogin();
+    $("#app").innerHTML = state.showSignIn ? loginScreen() : homeScreen();
+    return state.showSignIn ? wireLogin() : wireHome();
   }
   if (!state.park) {
     $("#app").innerHTML = parkPickerScreen();
@@ -244,12 +248,25 @@ function layout() {
     ? `${esc(state.park)}`
     : `${esc(state.park || "All parks")}`;
   $("#app").innerHTML =
-    `<div class="shell"><aside class="sidebar"><a class="brand" href="#"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></a><div class="nav-label">Workspace</div><nav class="nav">${nav.map((n) => `<button data-page="${n}" class="${n === state.page ? "active" : ""}" aria-label="${n}"><span class="ico">${icon[n] || "•"}</span>${n}</button>`).join("")}</nav><div class="side-bottom"><div class="nav-label">Context</div><div class="demo-tag">● ${esc(parkLabel)}<br>Role: ${esc(roleNames[state.role])}<br>AT mode: ${esc(String(data().mode || "simulator").toUpperCase())}</div></div></aside><main class="main"><header class="topbar"><div class="crumb">WildGuard <span style="color:#b0b9b2">/</span> ${esc(state.page)} <span style="color:#b0b9b2">/</span> ${esc(state.park)}</div><div class="top-actions"><span class="online"><i class="dot ${state.online ? "" : "off"}"></i>${state.online ? "Connected" : "Offline"}</span><button class="link-btn" data-action="switch-park">Change park</button><button class="link-btn" data-action="switch-role">Change role</button><span class="avatar" aria-hidden="true">${roleNames[state.role].slice(0, 1)}</span></div></header><section id="content" class="content"></section></main></div><div id="modal-root"></div>`;
+    `<div class="shell"><aside class="sidebar"><a class="brand" href="#" data-action="home" aria-label="Return to WildGuard home"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></a><div class="nav-label">Workspace</div><nav class="nav">${nav.map((n) => `<button data-page="${n}" class="${n === state.page ? "active" : ""}" aria-label="${n}"><span class="ico">${icon[n] || "•"}</span>${n}</button>`).join("")}</nav><div class="side-bottom"><div class="nav-label">Context</div><div class="demo-tag">● ${esc(parkLabel)}<br>Role: ${esc(roleNames[state.role])}<br>AT mode: ${esc(String(data().mode || "simulator").toUpperCase())}</div></div></aside><main class="main"><header class="topbar"><div class="crumb">WildGuard <span style="color:#b0b9b2">/</span> ${esc(state.page)} <span style="color:#b0b9b2">/</span> ${esc(state.park)}</div><div class="top-actions"><span class="online"><i class="dot ${state.online ? "" : "off"}"></i>${state.online ? "Connected" : "Offline"}</span><button class="link-btn" data-action="switch-park">Change park</button><button class="link-btn" data-action="switch-role">Change role</button><span class="avatar" aria-hidden="true">${roleNames[state.role].slice(0, 1)}</span></div></header><section id="content" class="content"></section></main></div><div id="modal-root"></div>`;
+}
+
+function homeScreen() {
+  return `<main class="home-screen"><header class="home-header"><a class="home-brand" href="#"><span class="brandmark">W</span><span><strong>WildGuard</strong><small>ACCESS</small></span></a><button class="btn btn-light" id="home-signin">Sign in <span aria-hidden="true">→</span></button></header><section class="home-hero"><div class="home-copy"><span class="home-kicker">SAFETY · COMMUNITY · WILDLIFE</span><h1>Explore wild places.<br><em>Stay connected.</em></h1><p>One community-powered space for wildlife safety, visitor check-ins, and rapid incident reporting across protected areas.</p><button class="btn btn-home-cta" id="home-get-started">Get started <span aria-hidden="true">→</span></button><div class="home-note"><span class="home-note-dot"></span>Built for visitors, guides, lodge teams, and rangers</div></div><div class="home-side-note"><span class="home-side-line"></span><span>Wildlife corridors<br>Shared responsibility</span></div></section><footer class="home-footer"><span>WILDGUARD ACCESS</span><span>Community-powered park safety</span></footer></main>`;
+}
+
+function wireHome() {
+  const openSignIn = () => {
+    state.showSignIn = true;
+    render();
+  };
+  $("#home-signin")?.addEventListener("click", openSignIn);
+  $("#home-get-started")?.addEventListener("click", openSignIn);
 }
 
 function loginScreen() {
   const parks = allParks();
-  return `<div class="login-shell"><div class="login-card"><div class="brand" style="padding:0 0 22px"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></div>
+  return `<div class="login-shell login-screen"><div class="login-card"><button class="login-back" id="login-back">← Back to home</button><div class="brand" style="padding:0 0 22px"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></div>
     <h1 style="font:700 22px Manrope;margin:0 0 6px">Sign in</h1>
     <p class="subtitle" style="margin:0 0 20px">Choose how you're using WildGuard. This is a demonstration — no password required.</p>
     <div class="form-group"><label>I am a…</label><select id="login-role" class="field">${Object.entries(
@@ -265,6 +282,10 @@ function loginScreen() {
 }
 
 function wireLogin() {
+  $("#login-back")?.addEventListener("click", () => {
+    state.showSignIn = false;
+    render();
+  });
   const roleSel = $("#login-role"),
     parkSel = $("#login-park"),
     guestFields = $("#guest-fields");
@@ -316,9 +337,10 @@ function wireLogin() {
 
 function parkPickerScreen() {
   const parks = allParks();
-  return `<div class="login-shell"><div class="login-card"><h1 style="font:700 22px Manrope;margin:0 0 6px">Which park?</h1><p class="subtitle" style="margin:0 0 20px">Pick the park you're working or staying in. You can change this later.</p><div class="form-group"><select id="park-pick" class="field">${parks.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("")}</select></div><div class="form-actions" style="margin-top:20px"><button class="btn btn-primary" id="park-go" style="width:100%">Continue →</button></div></div></div>`;
+  return `<div class="login-shell login-screen"><div class="login-card"><button class="login-back" data-action="home">← Back to home</button><h1 style="font:700 22px Manrope;margin:0 0 6px">Which park?</h1><p class="subtitle" style="margin:0 0 20px">Pick the park you're working or staying in. You can change this later.</p>${parks.length ? `<div class="form-group"><select id="park-pick" class="field">${parks.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("")}</select></div><div class="form-actions" style="margin-top:20px"><button class="btn btn-primary" id="park-go" style="width:100%">Continue →</button></div>` : `<div class="park-empty">No parks are configured yet. Add park zones in <code>config/zones.json</code>, or return home.</div>`}</div></div>`;
 }
 function wireParkPicker() {
+  if (!$("#park-pick")) return;
   $("#park-go").onclick = async () => {
     state.park = $("#park-pick").value;
     localStorage.wgPark = state.park;
@@ -1584,6 +1606,19 @@ async function act(kind, id) {
     state.stayType = null;
     state.mapParkForGuest = "ALL";
     state.mapZone = "ALL";
+    localStorage.removeItem("wgRole");
+    localStorage.removeItem("wgPark");
+    localStorage.removeItem("wgGuestId");
+    localStorage.removeItem("wgStayType");
+    render();
+    return;
+  }
+  if (kind === "home") {
+    state.role = null;
+    state.park = null;
+    state.guestId = null;
+    state.stayType = null;
+    state.showSignIn = false;
     localStorage.removeItem("wgRole");
     localStorage.removeItem("wgPark");
     localStorage.removeItem("wgGuestId");
