@@ -186,6 +186,12 @@ async function atRequest(url, values) {
     );
   return result;
 }
+function normalizeGuestPhone(value) {
+  let phone = String(value || "").trim().replace(/[\s().-]/g, "");
+  if (/^0\d{9}$/.test(phone)) phone = `+256${phone.slice(1)}`;
+  else if (/^256\d{9}$/.test(phone)) phone = `+${phone}`;
+  return /^\+[1-9]\d{7,14}$/.test(phone) ? phone : "";
+}
 function liveControlAuthorized(req) {
   const expected = process.env.AT_LIVE_CONTROL_TOKEN || "";
   const received = String(req.headers?.["x-live-control-token"] || "");
@@ -267,6 +273,13 @@ async function notify(incident, critical = false) {
   const demoRecipients = db.contacts.filter(
     (c) => c.zone === incident.zone || incident.severity === "CRITICAL",
   );
+  const guestRecipients = AT_MODE === "sandbox"
+    ? [...new Map(db.guests
+        .filter((guest) => guest.park === incident.park)
+        .map((guest) => ({ guest, phone: normalizeGuestPhone(guest.contact) }))
+        .filter(({ phone }) => phone)
+        .map(({ guest, phone }) => [phone, { guest, phone }])).values()]
+    : [];
   const liveRecipients = (process.env.AT_LIVE_RECIPIENTS || "")
     .split(",")
     .map((number) => number.trim())
@@ -278,7 +291,11 @@ async function notify(incident, critical = false) {
     incidentId: incident.id,
     channel: "SMS",
     simulated: DEMO,
-    status: DEMO
+    status: AT_MODE === "sandbox"
+      ? guestRecipients.length
+        ? "PENDING_PROVIDER"
+        : "NO_GUEST_NUMBERS"
+      : DEMO
       ? demoRecipients.length
         ? "SIMULATED"
         : "NO_RECIPIENTS"
@@ -287,7 +304,9 @@ async function notify(incident, critical = false) {
           ? "PENDING_PROVIDER"
           : "LIVE_RECIPIENTS_NOT_CONFIGURED"
         : "LIVE_AUTO_NOTIFY_DISABLED",
-    recipients: DEMO
+    recipients: AT_MODE === "sandbox"
+      ? guestRecipients.map(({ guest }) => `${guest.name || `Room ${guest.room}`} · Room ${guest.room}`)
+      : DEMO
       ? demoRecipients.map((x) => x.name)
       : liveAutoSms
         ? liveRecipients
@@ -297,6 +316,28 @@ async function notify(incident, critical = false) {
   };
   db.notifications.unshift(record);
   createDoorKnocksForIncident(incident);
+
+  if (AT_MODE === "sandbox" && guestRecipients.length) {
+    const results = [];
+    for (const { phone } of guestRecipients) {
+      try {
+        const result = await atRequest(
+          "https://api.sandbox.africastalking.com/version1/messaging",
+          { to: phone, message: record.message },
+        );
+        results.push({ to: phone, accepted: true, result });
+      } catch (error) {
+        results.push({ to: phone, accepted: false, error: error.message });
+      }
+    }
+    record.providerResults = results;
+    record.status = results.every((item) => item.accepted)
+      ? "SUBMITTED_TO_PROVIDER"
+      : results.some((item) => item.accepted)
+        ? "PARTIALLY_SUBMITTED"
+        : "PROVIDER_FAILED";
+    persist();
+  }
 
   if (liveAutoSms && liveRecipients.length) {
     const results = [];
@@ -377,6 +418,50 @@ async function notify(incident, critical = false) {
   }
   persist();
   return record;
+}
+async function sendGuestCatchupAlerts(guest) {
+  if (AT_MODE !== "sandbox") return;
+  const phone = normalizeGuestPhone(guest.contact);
+  if (!phone) return;
+  const active = db.incidents.filter((incident) =>
+    incident.park === guest.park && ["VERIFIED", "ESCALATED"].includes(incident.status),
+  );
+  for (const incident of active) {
+    const guestLabel = `${guest.name || `Room ${guest.room}`} · Room ${guest.room}`;
+    const alreadySubmitted = db.notifications.some((notification) =>
+      notification.channel === "SMS" && notification.incidentId === incident.id &&
+      (
+        (notification.providerResults || []).some((result) => result.to === phone && result.accepted) ||
+        (notification.status === "PENDING_PROVIDER" && notification.recipients?.includes(guestLabel))
+      ),
+    );
+    if (alreadySubmitted) continue;
+    const record = {
+      id: crypto.randomUUID(),
+      incidentId: incident.id,
+      channel: "SMS",
+      simulated: true,
+      status: "PENDING_PROVIDER",
+      recipients: [guestLabel],
+      message: `WILDGUARD ${incident.severity}: ${incident.type} at ${incident.zone}, ${incident.park}. ${incident.description} Follow local safety instructions. Ref ${incident.id}.`,
+      providerResults: [],
+      createdAt: iso(),
+    };
+    db.notifications.unshift(record);
+    persist();
+    try {
+      const result = await atRequest(
+        "https://api.sandbox.africastalking.com/version1/messaging",
+        { to: phone, message: record.message },
+      );
+      record.providerResults.push({ to: phone, accepted: true, result });
+      record.status = "SUBMITTED_TO_PROVIDER";
+    } catch (error) {
+      record.providerResults.push({ to: phone, accepted: false, error: error.message });
+      record.status = "PROVIDER_FAILED";
+    }
+    persist();
+  }
 }
 function createIncident(p, channel = "PWA") {
   if (!p.type || !p.description)
@@ -1179,6 +1264,11 @@ if (req.method === "POST" && url.pathname === "/api/guests/login") {
   );
   if (!guest)
     return send(res, 404, { error: "Room not found in this park. Ask lodge staff to register you." });
+  // A guest who signs in after an incident was verified should still receive
+  // that active alert in the AT Sandbox simulator.
+  void sendGuestCatchupAlerts(guest).catch((error) =>
+    console.error("Guest alert catch-up failed:", error.message),
+  );
   return send(res, 200, { guest });
 }
 
@@ -1408,9 +1498,51 @@ async function callback(req, res, url) {
     return res.end("Accepted");
   }
   if (url.pathname === "/callbacks/sms/delivery") {
+    const messageId = String(p.id || p.messageId || "").trim();
+    const deliveryStatus = String(p.status || "UNKNOWN").trim();
+    let matchedNotification = null;
+    if (messageId) {
+      for (const notification of db.notifications) {
+        if (notification.channel !== "SMS") continue;
+        for (const sendResult of notification.providerResults || []) {
+          const recipients = sendResult.result?.SMSMessageData?.Recipients || [];
+          const recipient = recipients.find((item) => item.messageId === messageId);
+          if (!recipient) continue;
+          sendResult.deliveryReport = {
+            status: deliveryStatus,
+            failureReason: String(p.failureReason || ""),
+            retryCount: Number(p.retryCount || 0),
+            receivedAt: iso(),
+          };
+          matchedNotification = notification;
+          break;
+        }
+        if (matchedNotification) break;
+      }
+    }
+    if (matchedNotification) {
+      const recipientReports = (matchedNotification.providerResults || []).flatMap(
+        (item) => item.result?.SMSMessageData?.Recipients || [],
+      );
+      const reports = (matchedNotification.providerResults || []).map(
+        (item) => String(item.deliveryReport?.status || "").toLowerCase(),
+      );
+      const failed = reports.filter((status) => ["failed", "rejected", "deliveryfailure", "expired"].includes(status)).length;
+      const delivered = reports.filter((status) => ["success", "delivered"].includes(status)).length;
+      if (reports.length && reports.every((status) => ["success", "delivered"].includes(status)))
+        matchedNotification.deliveryStatus = "DELIVERED";
+      else if (failed && delivered) matchedNotification.deliveryStatus = "PARTIALLY_DELIVERED";
+      else if (failed && failed === reports.length) matchedNotification.deliveryStatus = "DELIVERY_FAILED";
+      else matchedNotification.deliveryStatus = deliveryStatus.toUpperCase();
+      matchedNotification.deliveryUpdatedAt = iso();
+      matchedNotification.matchedRecipientCount = recipientReports.length;
+    }
     db.smsLog.unshift({
       id: crypto.randomUUID(),
       type: "delivery_callback",
+      messageId,
+      status: deliveryStatus,
+      matchedIncidentId: matchedNotification?.incidentId || null,
       payload: p,
       simulated: DEMO,
       createdAt: iso(),
