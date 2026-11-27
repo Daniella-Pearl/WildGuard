@@ -122,6 +122,38 @@ async function refresh() {
     if (state.online) toast("Could not reach WildGuard server.");
   }
 }
+let dashboardPollInFlight = false;
+async function pollDashboardLivePanels() {
+  const watchDeafAlerts = isGuest() && localStorage.wgDeafMode === "true";
+  if (
+    dashboardPollInFlight || !navigator.onLine || document.hidden ||
+    (state.page !== "Overview" && state.page !== "Check-in" && !watchDeafAlerts)
+  ) return;
+  dashboardPollInFlight = true;
+  try {
+    const latest = await q("/api/bootstrap");
+    state.data = latest;
+    if (state.page === "Overview") {
+      const alerts = $("#dashboard-door-alerts");
+      const log = $("#dashboard-dispatch-log");
+      if (alerts) alerts.innerHTML = doorKnockAlerts();
+      if (log) log.innerHTML = dispatchLog();
+    }
+    if (state.page === "Check-in" && ["admin", "lodge"].includes(state.role)) {
+      document.querySelectorAll("[data-guest-access-id]").forEach((cell) => {
+        const guest = latest.guests?.find((g) => g.id === cell.dataset.guestAccessId);
+        if (guest) cell.innerHTML = guest.accessibility
+          ? '<span class="badge HIGH">Deaf / HoH · visual alert + door-knock</span>'
+          : "—";
+      });
+    }
+    if (watchDeafAlerts) checkDeafAlerts();
+  } catch {
+    // A transient polling failure leaves the last confirmed dashboard state visible.
+  } finally {
+    dashboardPollInFlight = false;
+  }
+}
 
 function navItems() {
   if (!state.role) return [];
@@ -135,17 +167,11 @@ function navItems() {
       "Check-in",
       "Accessibility",
     ];
-  if (r === "reporter") return ["Overview", "Incidents", "Safety map", "Rewards"];
+  if (r === "reporter")
+    return ["Overview", "Incidents", "Safety map", "Rewards"];
   if (r === "security") return ["Overview", "Alerts", "SOS", "Check-in"];
   if (r === "lodge")
-    return [
-      "Overview",
-      "Incidents",
-      "Safety map",
-      "Alerts",
-      "SOS",
-      "Check-in",
-    ];
+    return ["Overview", "Incidents", "Safety map", "Alerts", "SOS", "Check-in", "Rewards"];
   if (r === "ranger")
     return ["Overview", "Incidents", "Safety map", "Alerts", "SOS"];
   return [
@@ -164,8 +190,7 @@ function navItems() {
 
 const allParks = () =>
   [...new Set((data().zones || []).map((z) => z.park))].sort();
-const allZonesForPark = (p) =>
-  (data().zones || []).filter((z) => z.park === p);
+const allZonesForPark = (p) => (data().zones || []).filter((z) => z.park === p);
 const isStaff = () =>
   ["admin", "ranger", "lodge", "security"].includes(state.role);
 const isGuest = () => state.role === "guest";
@@ -206,7 +231,8 @@ function layout() {
   const parkLabel = staff
     ? `${esc(state.park)}`
     : `${esc(state.park || "All parks")}`;
-  $("#app").innerHTML = `<div class="shell"><aside class="sidebar"><a class="brand" href="#"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></a><div class="nav-label">Workspace</div><nav class="nav">${nav.map((n) => `<button data-page="${n}" class="${n === state.page ? "active" : ""}" aria-label="${n}"><span class="ico">${icon[n] || "•"}</span>${n}</button>`).join("")}</nav><div class="side-bottom"><div class="nav-label">Context</div><div class="demo-tag">● ${esc(parkLabel)}<br>Role: ${esc(roleNames[state.role])}<br>AT mode: ${esc(String(data().mode || "simulator").toUpperCase())}</div></div></aside><main class="main"><header class="topbar"><div class="crumb">WildGuard <span style="color:#b0b9b2">/</span> ${esc(state.page)} <span style="color:#b0b9b2">/</span> ${esc(state.park)}</div><div class="top-actions"><span class="online"><i class="dot ${state.online ? "" : "off"}"></i>${state.online ? "Connected" : "Offline"}</span><button class="link-btn" data-action="switch-park">Change park</button><button class="link-btn" data-action="switch-role">Change role</button><span class="avatar" aria-hidden="true">${roleNames[state.role].slice(0, 1)}</span></div></header><section id="content" class="content"></section></main></div><div id="modal-root"></div>`;
+  $("#app").innerHTML =
+    `<div class="shell"><aside class="sidebar"><a class="brand" href="#"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></a><div class="nav-label">Workspace</div><nav class="nav">${nav.map((n) => `<button data-page="${n}" class="${n === state.page ? "active" : ""}" aria-label="${n}"><span class="ico">${icon[n] || "•"}</span>${n}</button>`).join("")}</nav><div class="side-bottom"><div class="nav-label">Context</div><div class="demo-tag">● ${esc(parkLabel)}<br>Role: ${esc(roleNames[state.role])}<br>AT mode: ${esc(String(data().mode || "simulator").toUpperCase())}</div></div></aside><main class="main"><header class="topbar"><div class="crumb">WildGuard <span style="color:#b0b9b2">/</span> ${esc(state.page)} <span style="color:#b0b9b2">/</span> ${esc(state.park)}</div><div class="top-actions"><span class="online"><i class="dot ${state.online ? "" : "off"}"></i>${state.online ? "Connected" : "Offline"}</span><button class="link-btn" data-action="switch-park">Change park</button><button class="link-btn" data-action="switch-role">Change role</button><span class="avatar" aria-hidden="true">${roleNames[state.role].slice(0, 1)}</span></div></header><section id="content" class="content"></section></main></div><div id="modal-root"></div>`;
 }
 
 function loginScreen() {
@@ -236,37 +262,44 @@ function wireLogin() {
   roleSel.onchange = updateGuestFields;
   updateGuestFields();
   $("#login-go").onclick = async () => {
-  const role = roleSel.value, park = parkSel.value;
-  state.role = role; state.park = park;
+    const role = roleSel.value,
+      park = parkSel.value;
+    state.role = role;
+    state.park = park;
 
-  if (role === "guest") {
-    const stay = $("#login-stay").value;
-    const room = $("#login-room").value.trim();
-    state.stayType = stay;
-    if (stay === "stay_in") {
-      if (!room) return toast("Enter your room number.");
-      let guest;
-      try {
-        ({ guest } = await q("/api/guests/login", {
-          method: "POST",
-          body: JSON.stringify({ park, room }),
-        }));
-      } catch {
-        return toast("Room not found in this park. Ask lodge staff to register you, or choose Day visit.");
+    if (role === "guest") {
+      const stay = $("#login-stay").value;
+      const room = $("#login-room").value.trim();
+      state.stayType = stay;
+
+      if (stay === "stay_in") {
+        if (!room) return toast("Enter your room number.");
+        let guest;
+        try {
+          ({ guest } = await q("/api/guests/login", {
+            method: "POST",
+            body: JSON.stringify({ park, room }),
+          }));
+        } catch {
+          return toast(
+            "Room not found in this park. Ask lodge staff to register you, or choose Day visit.",
+          );
+        }
+        state.guestId = guest.id;
+        localStorage.wgDeafMode = guest.accessibility ? "true" : "false";
+        state.access.deaf = guest.accessibility === true;
+      } else {
+        state.guestId = null;
       }
-      state.guestId = guest.id;
-    } else {
-      state.guestId = null;
     }
-  }
 
-  localStorage.wgRole = state.role;
-  localStorage.wgPark = state.park;
-  if (state.stayType) localStorage.wgStayType = state.stayType;
-  if (state.guestId) localStorage.wgGuestId = state.guestId;
-  state.page = "Overview";
-  await refresh();
-};
+    localStorage.wgRole = state.role;
+    localStorage.wgPark = state.park;
+    if (state.stayType) localStorage.wgStayType = state.stayType;
+    if (state.guestId) localStorage.wgGuestId = state.guestId;
+    state.page = "Overview";
+    await refresh();
+  };
 }
 
 function parkPickerScreen() {
@@ -323,9 +356,11 @@ function mapPreview(list) {
   const items = (list || []).filter((i) => i.status !== "REJECTED");
   const token = ++_wgMapRenderToken;
   // Wait until the map card has been laid out before Leaflet measures it.
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (token === _wgMapRenderToken) initOrUpdateLeaflet(items);
-  }));
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (token === _wgMapRenderToken) initOrUpdateLeaflet(items);
+    }),
+  );
   return `<div id="wg-map" class="wg-map" role="img" aria-label="Interactive map of park safety incidents"></div>
     <div class="map-legend">
       <span class="legend-item"><i class="legend-dot wg-legend-you"></i>You are here</span>
@@ -339,7 +374,8 @@ function initOrUpdateLeaflet(items) {
   const el = document.getElementById("wg-map");
   if (!el) return;
   if (typeof L === "undefined") {
-    el.innerHTML = '<div class="map-unavailable">Interactive map tiles could not load. Check your connection and reload.</div>';
+    el.innerHTML =
+      '<div class="map-unavailable">Interactive map tiles could not load. Check your connection and reload.</div>';
     return;
   }
 
@@ -355,7 +391,8 @@ function initOrUpdateLeaflet(items) {
     _wgMapElement = el;
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
     }).addTo(_wgMap);
     _wgLayer = L.layerGroup().addTo(_wgMap);
     if (_wgSavedView) _wgMap.setView(_wgSavedView.center, _wgSavedView.zoom);
@@ -366,22 +403,40 @@ function initOrUpdateLeaflet(items) {
   _wgLayer.clearLayers();
   const located = [];
   for (const i of items) {
-    let lat = Number(i.lat), lng = Number(i.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng) || i.lat == null || i.lng == null || (lat === 0 && lng === 0)) {
-      const zone = (data().zones || []).find((z) => z.zone === i.zone && z.park === i.park);
+    let lat = Number(i.lat),
+      lng = Number(i.lng);
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      i.lat == null ||
+      i.lng == null ||
+      (lat === 0 && lng === 0)
+    ) {
+      const zone = (data().zones || []).find(
+        (z) => z.zone === i.zone && z.park === i.park,
+      );
       lat = Number(zone?.lat);
       lng = Number(zone?.lng);
     }
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
     located.push([lat, lng]);
     const fillColor =
-      i.status === "VERIFIED" || i.status === "ESCALATED" ? "#c0392b" :
-      i.status === "RESOLVED" ? "#8c9990" : "#bf7541";
+      i.status === "VERIFIED" || i.status === "ESCALATED"
+        ? "#c0392b"
+        : i.status === "RESOLVED"
+          ? "#8c9990"
+          : "#bf7541";
     L.circleMarker([lat, lng], {
-      radius: 8, color: "#fff", weight: 2, fillColor, fillOpacity: 0.95,
-    }).bindPopup(
-      `<b>${esc(i.severity)} · ${esc(i.type)}</b><br>${esc(i.park || "")} — ${esc(i.zone || "")}<br><i>${esc(i.id)}</i> · ${esc(String(i.status || "").replaceAll("_", " "))}<br>${esc(i.description || "")}`,
-    ).addTo(_wgLayer);
+      radius: 8,
+      color: "#fff",
+      weight: 2,
+      fillColor,
+      fillOpacity: 0.95,
+    })
+      .bindPopup(
+        `<b>${esc(i.severity)} · ${esc(i.type)}</b><br>${esc(i.park || "")} — ${esc(i.zone || "")}<br><i>${esc(i.id)}</i> · ${esc(String(i.status || "").replaceAll("_", " "))}<br>${esc(i.description || "")}`,
+      )
+      .addTo(_wgLayer);
   }
 
   if (!_wgSavedView && located.length) {
@@ -412,8 +467,120 @@ function addUserMarker(point) {
   if (!_wgMap) return;
   if (_wgUserMarker) _wgUserMarker.remove();
   _wgUserMarker = L.circleMarker(point, {
-    radius: 9, color: "#fff", weight: 3, fillColor: "#1d6fd6", fillOpacity: 1,
-  }).addTo(_wgMap).bindPopup("You are here");
+    radius: 9,
+    color: "#fff",
+    weight: 3,
+    fillColor: "#1d6fd6",
+    fillOpacity: 1,
+  })
+    .addTo(_wgMap)
+    .bindPopup("You are here");
+}
+
+function doorKnockAlerts() {
+  if (!["admin", "lodge", "security"].includes(state.role)) return "";
+  const tasks = (data().doorKnocks || []).filter((t) => t.status === "PENDING");
+  if (!tasks.length) return "";
+
+  return `<div class="big-alert door-knock-alert" role="alert" aria-live="assertive">
+    <h3 style="color: #c0392b; margin-top: 0;">⚠️ Mandatory Physical Door-Knock Required</h3>
+    <p style="color: #333;">A verified incident is within 5 km of this guest's lodging. Please physically knock and confirm once they are aware.</p>
+    <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:15px;">
+      ${tasks
+        .map(
+          (t) => `
+        <div style="background:#fff; border:1px solid #ddd; padding:12px; border-radius:6px; flex:1; min-width:250px;">
+          <div style="font-weight:bold;">Room ${esc(t.room)} — ${esc(t.guestName)}</div>
+          <div style="color:#666; font-size:13px; margin-top:4px;">${esc(t.incidentType)} at ${esc(t.zone)} · ${t.distanceKm != null ? `${Number(t.distanceKm).toFixed(1)} km from ${esc(t.lodgingZone || "guest lodging")}` : "same lodging zone"}</div>
+          <button class="btn btn-primary btn-small" style="margin-top:10px; width:100%;" data-action="complete-door-knock" data-id="${esc(t.id)}">Confirm Door-Knock Completed</button>
+        </div>
+      `,
+        )
+        .join("")}
+    </div>
+  </div>`;
+}
+
+function mapPoint(record, zoneName) {
+  if (record.lat != null && record.lng != null && record.lat !== "" && record.lng !== "") {
+    const lat = Number(record.lat), lng = Number(record.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) return { lat, lng };
+  }
+  const zone = (data().zones || []).find((z) => z.park === record.park && z.zone === (zoneName || record.zone));
+  return zone && Number.isFinite(Number(zone.lat)) && Number.isFinite(Number(zone.lng))
+    ? { lat: Number(zone.lat), lng: Number(zone.lng) }
+    : null;
+}
+function distanceKmBetween(a, b) {
+  const rad = (v) => v * Math.PI / 180;
+  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+function deafIncidentDistanceKm(guest, incident) {
+  if (guest.park !== incident.park) return null;
+  const guestZone = guest.lodgingZone || guest.zone;
+  if (guestZone && guestZone === incident.zone) return 0;
+  const from = mapPoint(guest, guestZone), to = mapPoint(incident, incident.zone);
+  return from && to ? distanceKmBetween(from, to) : null;
+}
+function deafAlertAcknowledgedIds() {
+  try { return JSON.parse(sessionStorage.wgDeafAcknowledged || "[]"); }
+  catch { return []; }
+}
+function respondToDeafAlert(incidentId, status) {
+  const acknowledged = new Set(deafAlertAcknowledgedIds());
+  acknowledged.add(incidentId);
+  sessionStorage.wgDeafAcknowledged = JSON.stringify([...acknowledged]);
+  $("#deaf-overlay")?.remove();
+  if (status === "NEED_HELP") sosModal();
+  else submitCheckin("I AM SAFE");
+}
+
+function checkDeafAlerts() {
+  const isDeafMode = localStorage.wgDeafMode === "true";
+  if (!isGuest() || !isDeafMode) return;
+  const guest = (data().guests || []).find((g) => g.id === state.guestId);
+  const acknowledged = new Set(deafAlertAcknowledgedIds());
+  const activeAlerts = incidents().filter((i) => {
+    if (i.park !== state.park || !["VERIFIED", "ESCALATED"].includes(i.status) || acknowledged.has(i.id)) return false;
+    const distance = guest ? deafIncidentDistanceKm(guest, i) : null;
+    return distance !== null && distance <= 5;
+  });
+
+  if (activeAlerts.length > 0) {
+    if (!$("#deaf-overlay")) {
+      const a = activeAlerts[0];
+      if (navigator.vibrate) navigator.vibrate([500, 200, 500, 200, 500]);
+
+      const icon = a.type.toLowerCase().includes("elephant")
+        ? "🐘"
+        : a.type.toLowerCase().includes("flood")
+          ? "🌊"
+          : a.type.toLowerCase().includes("fire")
+            ? "🔥"
+            : "🚨";
+
+      const overlay = document.createElement("div");
+      overlay.id = "deaf-overlay";
+      overlay.style =
+        "position:fixed; inset:0; background:#ff0000; color:#fff; z-index:99999; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:30px; animation: pulseAlert 1.5s infinite;";
+      overlay.innerHTML = `
+        <div style="font-size:6rem; margin:0; line-height:1;">${icon}</div>
+        <h2 style="font-size:3rem; margin:10px 0;">${esc(a.type.toUpperCase())}</h2>
+        <h3 style="font-size:2rem; margin:0 0 20px 0;">AT ${esc(String(a.zone || "AREA").toUpperCase())} — STAY INSIDE</h3>
+        <p style="font-size:1.2rem; max-width:600px; margin-bottom:30px;">${esc(a.description)}</p>
+        <div style="display:flex; gap:20px; flex-wrap:wrap; justify-content:center;">
+          <button class="btn" style="background:#fff; color:#c0392b; font-size:1.2rem; padding:15px 30px; font-weight:bold;" onclick="respondToDeafAlert('${esc(a.id)}', 'I AM SAFE')">✅ I AM SAFE</button>
+          <button class="btn" style="background:#333; color:#fff; font-size:1.2rem; padding:15px 30px; font-weight:bold;" onclick="respondToDeafAlert('${esc(a.id)}', 'NEED_HELP')">🆘 NEED HELP</button>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+    }
+  } else {
+    const overlay = $("#deaf-overlay");
+    if (overlay) overlay.remove();
+  }
 }
 
 function dashboard() {
@@ -451,7 +618,7 @@ function dashboard() {
     act,
   );
   if (r === "guest")
-    return `${lead}<div class="banner"><div><h2>Safety information for your visit</h2><p>Current safety notices and practical next steps for guests in your zone.</p></div><button class="btn btn-gold" data-page="Accessibility">Accessibility settings</button></div>${openSOS ? `<div class="big-alert"><h3>Responder assistance is active</h3><p>${openSOS} request${openSOS === 1 ? "" : "s"} open in this demonstration environment.</p></div>` : ""}${stats(
+    return `${lead}<div class="banner"><div><h2>Safety information for your visit</h2><p>Current safety notices and practical next steps for guests in your zone. Tell lodge staff about access needs so they can arrange the right response.</p></div><button class="btn btn-gold" data-page="Accessibility">Set access needs</button></div>${openSOS ? `<div class="big-alert"><h3>Responder assistance is active</h3><p>${openSOS} request${openSOS === 1 ? "" : "s"} open in this demonstration environment.</p></div>` : ""}${stats(
       [
         [
           "Nearby safety alerts",
@@ -508,7 +675,10 @@ function dashboard() {
           ["Verified incidents", verified, "Confirmed by responders", "✓"],
           ["Open SOS requests", openSOS, "Tracked response workflow", "✚"],
         ];
-  return `${lead}${!state.online ? offlineBanner() : ""}${stats(kpis)}<div class="grid-main"><article class="card"><div class="card-head"><div><div class="card-title">Recent incident reports</div><div class="card-sub">Unverified reports remain clearly marked until a responder verifies them.</div></div><button class="link-btn" data-page="Incidents">View all →</button></div>${incidentRows(all)}</article><article class="card"><div class="card-head"><div><div class="card-title">Park safety map</div><div class="card-sub">Interactive map with incident locations</div></div><button class="link-btn" data-page="Safety map">Open →</button></div>${mapPreview(all)}</article></div><div class="grid-main"><article class="card"><div class="card-head"><div><div class="card-title">Reporting activity</div><div class="card-sub">Illustrative monthly volume from demo records</div></div><span class="badge">DEMO</span></div>${chart()}</article><article class="card"><div class="card-head"><div><div class="card-title">Recent activity</div><div class="card-sub">Shared incident and response events</div></div></div>${feed()}</article></div>`;
+  return `${lead}<div id="dashboard-door-alerts">${doorKnockAlerts()}</div>${!state.online ? offlineBanner() : ""}${stats(kpis)}<div class="grid-main"><article class="card"><div class="card-head"><div><div class="card-title">Recent incident reports</div><div class="card-sub">Unverified reports remain clearly marked until a responder verifies them.</div></div><button class="link-btn" data-page="Incidents">View all →</button></div>${incidentRows(all)}</article><article class="card"><div class="card-head"><div><div class="card-title">Park safety map</div><div class="card-sub">Interactive map with incident locations</div></div><button class="link-btn" data-page="Safety map">Open →</button></div>${mapPreview(all)}</article></div><div class="grid-main"><article class="card"><div class="card-head"><div><div class="card-title">Reporting activity</div><div class="card-sub">Illustrative monthly volume from demo records</div></div><span class="badge">DEMO</span></div>${chart()}</article><article class="card"><div class="card-head"><div><div class="card-title">Recent activity</div><div class="card-sub">Shared incident and response events</div></div></div>${feed()}</article></div>
+  <div id="dashboard-dispatch-log">${dispatchLog()}</div>
+  `;
+
 }
 function chart() {
   const days = ["S", "M", "T", "W", "T", "F", "S"],
@@ -519,6 +689,32 @@ function chart() {
     max = Math.max(1, ...counts);
   return `<div class="chart">${days.map((d, i) => `<div class="bar-col"><div class="bar" style="height:${Math.max(7, (counts[i] / max) * 92)}%"></div><span class="bar-label">${d}</span></div>`).join("")}</div><div class="small-muted">Bars are calculated from real submitted records; no data is fabricated.</div>`;
 }
+
+function dispatchLog() {
+  if (isGuest()) return "";
+  const notes = (data().notifications || []).slice(0, 5);
+  const doorKnocks = (data().doorKnocks || []).slice(0, 5);
+
+  return `<article class="card" style="margin-top:14px;">
+    <div class="card-head"><div><div class="card-title">Dispatch log</div><div class="card-sub">Updates every few seconds · provider status is shown per channel</div></div></div>
+    <div class="dispatch-log">
+      ${notes
+        .map((n) => {
+          const simulated = n.status === "SIMULATED" || n.simulated;
+          const failed = /FAILED|NO_RECIPIENTS|MISSING|DISABLED/.test(n.status || "");
+          const color = failed ? "#ff7777" : simulated ? "#f0c36a" : "#7de0a3";
+          const icon = n.channel === "VOICE" ? "📞" : "📱";
+          const recipients = (n.recipients || []).map(esc).join(", ") || "no recipients configured";
+          const delivery = failed ? "Not sent" : simulated ? "Simulated" : "Submitted";
+          return `<div class="dispatch-log-line"><span style="color:${color}">[${esc(n.channel)} · ${esc(n.status)}]</span> ${icon} ${delivery} to ${recipients}<small>${esc(n.message || "")} · ${new Date(n.createdAt).toLocaleTimeString()}</small></div>`;
+        })
+        .join("")}
+      ${doorKnocks.map((task) => `<div class="dispatch-log-line"><span style="color:${task.status === "PENDING" ? "#d7a8ff" : "#7de0a3"}">[ACCESSIBILITY · ${esc(task.status)}]</span> 🚪 Room ${esc(task.room)} · ${esc(task.guestName)} · ${esc(task.incidentType)} at ${esc(task.zone)}${task.distanceKm != null ? ` (${Number(task.distanceKm).toFixed(1)} km)` : ""}<small>${task.status === "PENDING" ? "Physical door-knock requested" : `Completed by ${esc(task.completedBy || "staff")}`} · ${new Date(task.completedAt || task.createdAt).toLocaleTimeString()}</small></div>`).join("")}
+      ${notes.length || doorKnocks.length ? "" : '<div class="dispatch-log-empty">No dispatches yet. Verifying an incident will add its routing status here.</div>'}
+    </div>
+  </article>`;
+}
+
 function feed() {
   let items = [
     ...incidents()
@@ -641,19 +837,28 @@ function sosPage() {
 
 function guestRegistrationCard() {
   const parks = allParks();
+  const selectedPark = parks.includes(state.park) ? state.park : parks[0] || "";
+  const parkZones = allZonesForPark(selectedPark);
+  const lodgingZones = parkZones.filter((z) => z.type === "lodge");
+  const choices = lodgingZones.length ? lodgingZones : parkZones;
   return `<article class="card">
     <div class="card-title">Register a tourist &amp; allocate room</div>
-    <div class="card-sub">The room number + park becomes the tourist's dashboard login.</div>
+    <div class="card-sub">Assign the guest's lodging zone so nearby Deaf/HoH safety alerts can reach lodge staff.</div>
     <div class="grid-main" style="margin-top:14px">
       <div>
         <div class="form-group"><label>Guest name</label>
           <input id="g-name" class="field" placeholder="Full name"></div>
         <div class="form-group" style="margin-top:10px"><label>Park</label>
-          <select id="g-park" class="field">${parks.map((p) => `<option>${esc(p)}</option>`).join("")}</select></div>
+          <select id="g-park" class="field">${parks.map((p) => `<option value="${esc(p)}" ${p === selectedPark ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></div>
         <div class="form-group" style="margin-top:10px"><label>Room number</label>
           <input id="g-room" class="field" placeholder="e.g. 10"></div>
         <div class="form-group" style="margin-top:10px"><label>Contact (optional)</label>
           <input id="g-contact" class="field" placeholder="+256…"></div>
+        <div class="form-group" style="margin-top:10px"><label>Lodging zone</label>
+          <select id="g-lodging-zone" class="field"><option value="">Choose lodging zone</option>${choices.map((z) => `<option value="${esc(z.zone)}">${esc(z.zone)}</option>`).join("")}</select></div>
+        <div class="form-group" style="margin-top:10px">
+          <label style="display:flex; align-items:center; gap:8px"><input type="checkbox" id="g-deaf"> Deaf / hard of hearing (needs physical alert)</label>
+        </div>
       </div>
       <div>
         <label style="display:block;margin-bottom:6px">Days allocated a room</label>
@@ -676,20 +881,24 @@ function stayCalendarCard(guest) {
 
 // Simple month grid; returns clickable cells (not readOnly) or highlighted (readOnly)
 function dayCalendarHTML(base, selectedSet, readOnly = false) {
-  const y = base.getFullYear(), m = base.getMonth();
+  const y = base.getFullYear(),
+    m = base.getMonth();
   const first = new Date(y, m, 1);
   const startDow = first.getDay();
   const daysInMonth = new Date(y, m + 1, 0).getDate();
   const cells = [];
-  for (let i = 0; i < startDow; i++) cells.push('<div class="cal-cell empty"></div>');
+  for (let i = 0; i < startDow; i++)
+    cells.push('<div class="cal-cell empty"></div>');
   for (let d = 1; d <= daysInMonth; d++) {
     const iso = `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
     const sel = selectedSet.has(iso);
-    cells.push(`<div class="cal-cell${sel ? " selected" : ""}" data-day="${iso}"${readOnly ? "" : ` data-action="toggle-day"`}>${d}</div>`);
+    cells.push(
+      `<div class="cal-cell${sel ? " selected" : ""}" data-day="${iso}"${readOnly ? "" : ` data-action="toggle-day"`}>${d}</div>`,
+    );
   }
   return `<div class="calendar">
     <div class="cal-head">${first.toLocaleString(undefined, { month: "long", year: "numeric" })}</div>
-    <div class="cal-grid cal-dow">${["S","M","T","W","T","F","S"].map((x)=>`<div class="cal-cell dow">${x}</div>`).join("")}</div>
+    <div class="cal-grid cal-dow">${["S", "M", "T", "W", "T", "F", "S"].map((x) => `<div class="cal-cell dow">${x}</div>`).join("")}</div>
     <div class="cal-grid">${cells.join("")}</div>
   </div>`;
 }
@@ -707,20 +916,27 @@ function checkinPage() {
         <div class="card-sub">Registered tourists appear here immediately; status updates after their first check-in.</div></div></div>
         <table class="table"><thead><tr>
           <th>Guest</th><th>Room</th><th>Park</th><th>Stay dates</th>
-          <th>Latest status</th><th>Recorded</th>
+          <th>Access needs</th><th>Latest status</th><th>Recorded</th>
         </tr></thead><tbody>
-        ${guests.map((g) => {
-          const latest = all.find((c) => c.guestId === g.id) ||
-            all.find((c) => c.role === "guest" && c.park === g.park && c.room === g.room);
-          return `<tr>
+        ${guests
+          .map((g) => {
+            const latest =
+              all.find((c) => c.guestId === g.id) ||
+              all.find(
+                (c) =>
+                  c.role === "guest" && c.park === g.park && c.room === g.room,
+              );
+            return `<tr>
           <td>${esc(g.name)}</td>
           <td>${esc(g.room || "—")}</td>
           <td>${esc(g.park || "—")}</td>
           <td>${esc((g.days || []).join(", ") || "—")}</td>
+          <td data-guest-access-id="${esc(g.id)}">${g.accessibility ? '<span class="badge HIGH">Deaf / HoH · visual alert + door-knock</span>' : "—"}</td>
           <td>${latest ? (latest.status === "I AM SAFE" ? '<span class="badge">SAFE</span>' : '<span class="badge HIGH">NEEDS HELP</span>') : '<span class="badge">Not checked in</span>'}</td>
           <td>${latest ? new Date(latest.createdAt).toLocaleString() : esc(g.createdAt ? new Date(g.createdAt).toLocaleString() : "Not yet")}</td>
         </tr>`;
-        }).join("")}
+          })
+          .join("")}
         </tbody></table>
         ${guests.length ? "" : '<div class="empty">No tourists registered yet.</div>'}
       </article>`;
@@ -728,7 +944,8 @@ function checkinPage() {
 
   // Guest view: calendar + self check-in
   if (isGuest()) {
-    const guest = (data().guests || []).find((g) => g.id === state.guestId) || {};
+    const guest =
+      (data().guests || []).find((g) => g.id === state.guestId) || {};
     const myCheckins = all.filter(
       (c) => c.guestId === state.guestId || c.room === guest.room,
     );
@@ -744,11 +961,15 @@ function checkinPage() {
         </article>
         <article class="card"><div class="card-title">Recent check-ins</div>
           <table class="table"><thead><tr><th>Reference</th><th>Status</th><th>Recorded</th></tr></thead>
-          <tbody>${myCheckins.map((x) => `<tr>
+          <tbody>${myCheckins
+            .map(
+              (x) => `<tr>
             <td>${esc(x.id)}</td>
             <td>${x.status === "I AM SAFE" ? '<span class="badge">SAFE</span>' : '<span class="badge HIGH">NEEDS HELP</span>'}</td>
             <td>${new Date(x.createdAt).toLocaleString()}</td>
-          </tr>`).join("")}</tbody></table>
+          </tr>`,
+            )
+            .join("")}</tbody></table>
           ${myCheckins.length ? "" : '<div class="empty">No check-ins recorded yet.</div>'}
         </article>
       </div>`;
@@ -759,11 +980,15 @@ function checkinPage() {
   return `${pageHead("Safety check-in", "Confirm status and request help.")}
     <article class="card table-wrap"><table class="table"><thead><tr>
       <th>Reference</th><th>User</th><th>Status</th><th>Zone</th><th>Channel</th><th>Recorded</th>
-    </tr></thead><tbody>${rows.map((x) => `<tr>
+    </tr></thead><tbody>${rows
+      .map(
+        (x) => `<tr>
       <td>${esc(x.id)}</td><td>${esc(x.user)}</td>
       <td>${x.status === "I AM SAFE" ? '<span class="badge">SAFE</span>' : '<span class="badge HIGH">NEEDS HELP</span>'}</td>
       <td>${esc(x.zone)}</td><td>${esc(x.channel)}</td>
-      <td>${new Date(x.createdAt).toLocaleString()}</td></tr>`).join("")}</tbody></table>
+      <td>${new Date(x.createdAt).toLocaleString()}</td></tr>`,
+      )
+      .join("")}</tbody></table>
     </article>`;
 }
 
@@ -787,10 +1012,16 @@ function rewardsPage() {
       ],
       ["Policy", "Review", "Duplicate and policy checks required", "⚖"],
     ],
-  )}<article class="card table-wrap"><table class="table"><thead><tr><th>Reference</th><th>Reporter</th><th>Verified report</th><th>Reward</th><th>Status</th><th>Date</th></tr></thead><tbody>${list.map((x) => `<tr><td>${esc(x.reference || x.id)}</td><td>${esc(x.reporter)}</td><td>${esc(x.incidentId)}</td><td>${Number(x.amount).toLocaleString()} ${esc(x.currency)}</td><td>${badge(x.status)}</td><td>${new Date(x.createdAt).toLocaleString()}</td></tr>`).join("")}</tbody></table>${list.length ? "" : '<div class="empty">No reward transactions yet.</div>'}</article>`;
+  )}<article class="card table-wrap"><table class="table"><thead><tr><th>Reference</th><th>Reporter</th><th>Verified report</th><th>Reward</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead><tbody>${list.map((x) => `<tr><td>${esc(x.reference || x.id)}</td><td>${esc(x.reporter)}</td><td>${esc(x.incidentId)}</td><td>${Number(x.amount).toLocaleString()} ${esc(x.currency)}</td><td>${badge(x.status)}</td><td>${new Date(x.createdAt).toLocaleString()}</td><td>${x.status !== "APPROVED" && ["admin", "lodge"].includes(state.role) ? `<button class="btn btn-primary btn-small" data-action="approve-reward" data-id="${esc(x.id)}">Approve &amp; Dispatch</button>` : ""}</td></tr>`).join("")}</tbody></table>${list.length ? "" : '<div class="empty">No reward transactions yet.</div>'}</article>`;
 }
 
 function accessPage() {
+  const guest = isGuest()
+    ? (data().guests || []).find((g) => g.id === state.guestId) || {}
+    : null;
+  const guestZones = guest ? allZonesForPark(guest.park) : [];
+  const guestLodges = guestZones.filter((z) => z.type === "lodge");
+  const guestLodgingChoices = guestLodges.length ? guestLodges : guestZones;
   let opts = [
     [
       "deaf",
@@ -809,7 +1040,9 @@ function accessPage() {
     ],
     ["motion", "Reduced motion", "Reduce interface transitions and movement."],
   ];
-  return `${pageHead("Accessibility profile", "Configure clear, visual-first safety information for this device.")}<article class="card"><div class="card-title">Notification and display preferences</div>${opts.map(([key, title, desc]) => `<div class="setting-row"><div><div class="row-title">${title}</div><div class="row-meta">${desc}</div></div><input class="toggle access-toggle" aria-label="${title}" type="checkbox" data-key="${key}" ${state.access[key] ? "checked" : ""}></div>`).join("")}</article><article class="card" style="margin-top:14px"><div class="card-title">Visual emergency preview</div><div class="big-alert" style="margin-top:14px"><h3>⚠ HIGH · Wildlife near Kasenyi Track</h3><p>Elephants have been verified near the southern junction. Avoid the track and follow ranger instructions. Ask lodge reception for assistance.</p><button class="btn btn-outline btn-small" data-action="ack">Acknowledge</button> <button class="btn btn-danger btn-small" data-page="SOS">Request assistance</button></div><div class="helper">SMS can provide readable alert details. Voice is never the only channel. Lodge staff must follow a configured physical assistance process when a guest requests it.</div></article>`;
+  const guestProfile = guest ? `<article class="card" style="margin-bottom:14px"><div class="card-title">Tell lodge staff about your access needs</div><p class="card-sub">This is shared with lodge staff and helps create a physical door-knock task when a verified hazard is within 5 km of your lodging.</p><div class="form-group" style="margin-top:12px"><label style="display:flex;align-items:center;gap:9px"><input id="guest-deaf-profile" type="checkbox" ${guest.accessibility ? "checked" : ""}> I am Deaf or hard of hearing</label></div><div class="form-group" style="margin-top:12px"><label for="guest-lodging-zone">My lodging zone</label><select id="guest-lodging-zone" class="field"><option value="">Choose your lodge or lodging zone</option>${guestLodgingChoices.map((z) => `<option value="${esc(z.zone)}" ${z.zone === guest.lodgingZone ? "selected" : ""}>${esc(z.zone)}</option>`).join("")}</select></div><button class="btn btn-primary" style="margin-top:12px" data-action="save-guest-accessibility">Save profile for lodge staff</button><div class="helper" style="margin-top:8px">Your profile currently ${guest.accessibility ? "tells staff that you need visual alerts and nearby physical assistance." : "does not list Deaf/HoH access needs."}</div></article>` : "";
+  const visibleOpts = isGuest() ? opts.filter(([key]) => key !== "deaf") : opts;
+  return `${pageHead("Accessibility profile", "Configure clear, visual-first safety information for this device.")}${guestProfile}<article class="card"><div class="card-title">Notification and display preferences</div>${visibleOpts.map(([key, title, desc]) => `<div class="setting-row"><div><div class="row-title">${title}</div><div class="row-meta">${desc}</div></div><input class="toggle access-toggle" aria-label="${title}" type="checkbox" data-key="${key}" ${state.access[key] ? "checked" : ""}></div>`).join("")}</article><article class="card" style="margin-top:14px"><div class="card-title">Visual emergency preview</div><div class="big-alert" style="margin-top:14px"><h3>⚠ HIGH · Wildlife near Kasenyi Track</h3><p>Elephants have been verified near the southern junction. Avoid the track and follow ranger instructions. Ask lodge reception for assistance.</p><button class="btn btn-outline btn-small" data-action="ack">Acknowledge</button> <button class="btn btn-danger btn-small" data-page="SOS">Request assistance</button></div><div class="helper">SMS can provide readable alert details. Voice is never the only channel. Lodge staff must follow a configured physical assistance process when a guest requests it.</div></article>`;
 }
 
 function messagesPage() {
@@ -853,9 +1086,16 @@ function render() {
   };
   c.innerHTML = (views[state.page] || dashboard)();
   wire();
+  checkDeafAlerts();
 }
 
 function wire() {
+  $("#g-park")?.addEventListener("change", (e) => {
+    const zones = allZonesForPark(e.target.value);
+    const lodgingZones = zones.filter((z) => z.type === "lodge");
+    const choices = lodgingZones.length ? lodgingZones : zones;
+    $("#g-lodging-zone").innerHTML = `<option value="">Choose lodging zone</option>${choices.map((z) => `<option value="${esc(z.zone)}">${esc(z.zone)}</option>`).join("")}`;
+  });
   $("#search")?.addEventListener("input", (e) => {
     state.search = e.target.value;
     const pos = e.target.selectionStart;
@@ -922,7 +1162,8 @@ function wire() {
 function modal(title, content) {
   document.body.classList.add("modal-open");
   modal._prevFocus = document.activeElement;
-  $("#modal-root").innerHTML = `<div class="modal-backdrop" id="backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><h2 id="modal-title">${title}</h2><button class="x" data-close aria-label="Close">✕</button></div>${content}</section></div>`;
+  $("#modal-root").innerHTML =
+    `<div class="modal-backdrop" id="backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><h2 id="modal-title">${title}</h2><button class="x" data-close aria-label="Close">✕</button></div>${content}</section></div>`;
   $("#backdrop").onclick = (e) => {
     if (e.target.id === "backdrop") closeModal();
   };
@@ -1106,13 +1347,17 @@ async function submitCheckin(status) {
     if (!navigator.onLine) throw new TypeError("offline");
     await q("/api/checkins", { method: "POST", body: JSON.stringify(payload) });
     await refresh();
-    toast(status === "NEED_HELP" ? "Help request submitted." : "Check-in recorded.");
+    toast(
+      status === "NEED_HELP" ? "Help request submitted." : "Check-in recorded.",
+    );
   } catch (err) {
     if (!navigator.onLine || err instanceof TypeError) {
       await queueItem({ kind: "checkin", payload });
-      toast(status === "NEED_HELP"
-        ? "Help request saved locally; it has not reached responders."
-        : "Check-in saved locally; it has not reached responders.");
+      toast(
+        status === "NEED_HELP"
+          ? "Help request saved locally; it has not reached responders."
+          : "Check-in saved locally; it has not reached responders.",
+      );
     } else sayErr(err);
   }
 }
@@ -1123,26 +1368,90 @@ async function act(kind, id) {
     if (!day) return;
     if (state._pendingDays.has(day)) state._pendingDays.delete(day);
     else state._pendingDays.add(day);
-    const calendar = document.querySelector('[data-action="toggle-day"]')?.closest(".calendar");
-    if (calendar) calendar.outerHTML = dayCalendarHTML(new Date(), state._pendingDays);
+    const calendar = document
+      .querySelector('[data-action="toggle-day"]')
+      ?.closest(".calendar");
+    if (calendar)
+      calendar.outerHTML = dayCalendarHTML(new Date(), state._pendingDays);
     return;
   }
+
+    if (kind === "complete-door-knock") {
+    try {
+      await q("/api/doorknocks/complete", {
+        method: "POST",
+        body: JSON.stringify({ id: id, actor: roleNames[state.role] })
+      });
+      toast("Door-knock confirmed.");
+      await refresh();
+    } catch (e) { sayErr(e); }
+    return;
+  }
+
+  if (kind === "save-guest-accessibility") {
+    const guest = (data().guests || []).find((g) => g.id === state.guestId);
+    if (!guest) return toast("Your guest profile could not be found. Ask lodge staff for help.");
+    const accessibility = $("#guest-deaf-profile").checked;
+    const lodgingZone = $("#guest-lodging-zone").value;
+    if (accessibility && !lodgingZone)
+      return toast("Choose your lodging zone so nearby alerts reach the right staff.");
+    try {
+      await q(`/api/guests/${encodeURIComponent(guest.id)}/accessibility`, {
+        method: "PATCH",
+        headers: { "X-Demo-Role": "guest" },
+        body: JSON.stringify({ accessibility, lodgingZone }),
+      });
+      localStorage.wgDeafMode = accessibility ? "true" : "false";
+      state.access.deaf = accessibility;
+      localStorage.wgAccess = JSON.stringify(state.access);
+      toast("Your access needs were shared with lodge staff.");
+      await refresh();
+    } catch (e) { sayErr(e); }
+    return;
+  }
+  
+  if (kind === "approve-reward") {
+    try {
+      await q("/api/rewards/approve", {
+        method: "POST",
+        body: JSON.stringify({ id: id, actor: roleNames[state.role] })
+      });
+      toast("Reward approved in the demo; no airtime was transferred.");
+      await refresh();
+    } catch (e) { sayErr(e); }
+    return;
+  }
+  
   if (kind === "register-guest") {
     const name = $("#g-name").value.trim();
     const park = $("#g-park").value;
     const room = $("#g-room").value.trim();
     const contact = $("#g-contact")?.value.trim();
+    const lodgingZone = $("#g-lodging-zone")?.value || "";
+    const isDeaf = $("#g-deaf")?.checked;
+
     if (!name || !room) return toast("Enter guest name and room number.");
     try {
       await q("/api/guests", {
         method: "POST",
         headers: { "X-Demo-Role": state.role },
-        body: JSON.stringify({ name, park, room, contact, days: [...state._pendingDays], actor: roleNames[state.role] }),
+        body: JSON.stringify({
+          name,
+          park,
+          room,
+          contact,
+          lodgingZone,
+          days: [...state._pendingDays],
+          actor: roleNames[state.role],
+          accessibility: isDeaf,
+        }),
       });
       state._pendingDays = new Set();
       toast("Tourist registered and room allocated.");
       await refresh();
-    } catch (e) { sayErr(e); }
+    } catch (e) {
+      sayErr(e);
+    }
     return;
   }
   if (kind === "switch-park") {
@@ -1510,16 +1819,15 @@ document.addEventListener("keydown", (e) => {
 async function init() {
   await updateQueueCount();
   await refresh();
+  window.setInterval(pollDashboardLivePanels, 5000);
   if ("serviceWorker" in navigator)
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   if (navigator.onLine && queueCount) syncQueue();
   document.addEventListener("visibilitychange", () => {
-    if (
-      document.visibilityState === "visible" &&
-      navigator.onLine &&
-      queueCount
-    )
-      syncQueue();
+    if (document.visibilityState === "visible" && navigator.onLine) {
+      if (queueCount) syncQueue();
+      pollDashboardLivePanels();
+    }
   });
 }
 init();

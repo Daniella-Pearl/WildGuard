@@ -80,6 +80,8 @@ db.contacts = loadContactsFromConfig();
 // Older databases without a guests field are initialized from config once.
 if (!Array.isArray(db.guests)) db.guests = loadGuestsFromConfig();
 db.stayBookings = db.stayBookings || [];
+db.doorKnocks = db.doorKnocks || [];
+
 persist();
 
 function persist() {
@@ -199,6 +201,62 @@ function requireLiveControl(req, res) {
   });
   return true;
 }
+const DEAF_DOOR_KNOCK_RADIUS_KM = 5;
+function zonePoint(park, zoneName) {
+  const zone = db.zones.find((z) => z.park === park && z.zone === zoneName);
+  if (!zone || zone.lat == null || zone.lng == null) return null;
+  const lat = Number(zone.lat), lng = Number(zone.lng);
+  return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+}
+function recordPoint(record, zoneName) {
+  if (record.lat != null && record.lng != null && record.lat !== "" && record.lng !== "") {
+    const lat = Number(record.lat), lng = Number(record.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0))
+      return { lat, lng };
+  }
+  return zonePoint(record.park, zoneName || record.zone);
+}
+function distanceKm(a, b) {
+  const radians = (degrees) => degrees * Math.PI / 180;
+  const dLat = radians(b.lat - a.lat), dLng = radians(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 +
+    Math.cos(radians(a.lat)) * Math.cos(radians(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+function guestIncidentDistanceKm(guest, incident) {
+  if (guest.park !== incident.park) return null;
+  const guestZone = guest.lodgingZone || guest.zone;
+  if (guestZone && guestZone === incident.zone) return 0;
+  const guestPoint = recordPoint(guest, guestZone);
+  const incidentPoint = recordPoint(incident, incident.zone);
+  return guestPoint && incidentPoint ? distanceKm(guestPoint, incidentPoint) : null;
+}
+function createDoorKnocksForIncident(incident) {
+  if (!["VERIFIED", "ESCALATED"].includes(incident.status)) return;
+  const nearbyGuests = db.guests
+    .map((guest) => ({ guest, distanceKm: guestIncidentDistanceKm(guest, incident) }))
+    .filter(({ guest, distanceKm }) =>
+      guest.accessibility === true && distanceKm !== null && distanceKm <= DEAF_DOOR_KNOCK_RADIUS_KM,
+    );
+  for (const { guest, distanceKm: distance } of nearbyGuests) {
+    if (db.doorKnocks.some((task) => task.incidentId === incident.id && task.guestId === guest.id)) continue;
+    db.doorKnocks.unshift({
+      id: ref("DK"),
+      incidentId: incident.id,
+      guestId: guest.id,
+      guestName: guest.name,
+      room: guest.room,
+      lodgingZone: guest.lodgingZone || guest.zone || "",
+      zone: incident.zone,
+      incidentType: incident.type,
+      distanceKm: Math.round(distance * 10) / 10,
+      status: "PENDING",
+      createdAt: iso(),
+      completedAt: null,
+      completedBy: null,
+    });
+  }
+}
 function ref(prefix) {
   return `${prefix}-${String(Date.now()).slice(-5)}${crypto.randomInt(10, 99)}`;
 }
@@ -235,6 +293,8 @@ async function notify(incident, critical = false) {
     createdAt: iso(),
   };
   db.notifications.unshift(record);
+  createDoorKnocksForIncident(incident);
+
   if (liveAutoSms && liveRecipients.length) {
     const results = [];
     for (const to of liveRecipients) {
@@ -506,7 +566,8 @@ const api = async (req, res, url) => {
   contacts: db.contacts,
   guests: db.guests,
   smsLog: db.smsLog,
-  ussdSessions: db.ussdSessions
+  ussdSessions: db.ussdSessions,
+  doorKnocks: db.doorKnocks || []
 });
   }
   if (req.method === "POST" && url.pathname === "/api/incidents") {
@@ -1157,8 +1218,13 @@ if (req.method === "POST" && url.pathname === "/api/guests") {
   const park = String(p.park || "").trim();
   const room = String(p.room || "").trim();
   const name = String(p.name || "").trim();
+  const lodgingZone = String(p.lodgingZone || "").trim();
   if (!park || !room || !name)
     return send(res, 400, { error: "name, park and room are required." });
+  if (lodgingZone && !db.zones.some((z) => z.park === park && z.zone === lodgingZone))
+    return send(res, 400, { error: "Choose a lodging zone configured for this park." });
+  if (p.accessibility === true && !lodgingZone)
+    return send(res, 400, { error: "Choose the guest's lodging zone to route physical alerts nearby." });
   if (db.guests.some((g) => g.park === park && g.room === room))
     return send(res, 409, { error: `Room ${room} in ${park} is already allocated.` });
   const guest = {
@@ -1169,6 +1235,8 @@ if (req.method === "POST" && url.pathname === "/api/guests") {
     stayType: p.stayType === "day_visit" ? "day_visit" : "stay_in",
     days: Array.isArray(p.days) ? p.days.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)) : [],
     contact: String(p.contact || "").slice(0, 40),
+    accessibility: p.accessibility === true,
+    lodgingZone,
     createdAt: iso(),
   };
   db.guests.push(guest);
@@ -1186,6 +1254,30 @@ if (req.method === "POST" && url.pathname === "/api/guests") {
 }
 
 // Update a guest's booked days (calendar)
+if (req.method === "PATCH" && url.pathname.match(/^\/api\/guests\/[^/]+\/accessibility$/)) {
+  if (String(req.headers["x-demo-role"] || "") !== "guest")
+    return send(res, 403, { error: "Guests must update their own accessibility profile from the guest page." });
+  const id = decodeURIComponent(url.pathname.split("/")[3]);
+  const guest = db.guests.find((x) => x.id === id);
+  if (!guest) return send(res, 404, { error: "Guest not found" });
+  const p = await body(req);
+  const lodgingZone = String(p.lodgingZone || "").trim();
+  if (p.accessibility === true && !lodgingZone)
+    return send(res, 400, { error: "Choose a lodging zone to route nearby physical alerts." });
+  if (lodgingZone && !db.zones.some((z) => z.park === guest.park && z.zone === lodgingZone))
+    return send(res, 400, { error: "Choose a lodging zone configured for this park." });
+  guest.accessibility = p.accessibility === true;
+  guest.lodgingZone = lodgingZone;
+  if (guest.accessibility) {
+    db.incidents
+      .filter((incident) => ["VERIFIED", "ESCALATED"].includes(incident.status) && incident.park === guest.park)
+      .forEach(createDoorKnocksForIncident);
+  }
+  audit("Guest updated accessibility profile", guest.name, guest.id);
+  persist();
+  return send(res, 200, { guest });
+}
+
 if (req.method === "PATCH" && url.pathname.match(/^\/api\/guests\/[^/]+\/days$/)) {
   const id = decodeURIComponent(url.pathname.split("/")[3]);
   const g = db.guests.find((x) => x.id === id);
@@ -1235,6 +1327,29 @@ if (req.method === "PATCH" && url.pathname.match(/^\/api\/guests\/[^/]+\/days$/)
     persist();
     return send(res, 201, { transaction: t });
   }
+
+    if (req.method === "POST" && url.pathname === "/api/doorknocks/complete") {
+    const p = await body(req);
+    const task = db.doorKnocks.find((x) => x.id === p.id);
+    if (!task) return send(res, 404, { error: "Task not found" });
+    task.status = "COMPLETED";
+    task.completedAt = iso();
+    task.completedBy = p.actor || "Staff";
+    audit("Door-knock completed", task.completedBy, task.id);
+    persist();
+    return send(res, 200, { task });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/rewards/approve") {
+    const p = await body(req);
+    const r = db.rewards.find((x) => x.id === p.id);
+    if (!r) return send(res, 404, { error: "Reward not found" });
+    r.status = "APPROVED";
+    audit("Reward approved & dispatched", p.actor || "Admin", r.id);
+    persist();
+    return send(res, 200, { reward: r });
+  }
+
   send(res, 404, { error: "Route not found" });
 };
 async function invokeApi(pathname, payload) {

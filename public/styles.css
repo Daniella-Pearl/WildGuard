@@ -108,3 +108,11 @@ body.deaf-visual .badge.ESCALATED { font-weight: 800; letter-spacing: .6px; }
 .leaflet-popup-content { font: 13px/1.35 system-ui, sans-serif; }
 .map-unavailable { min-height: 100%; display: grid; place-items: center; padding: 20px; color: #718079; text-align: center; }
 @media (max-width: 700px) { .wg-map { height: 300px; } }
+.door-knock-alert { border: 2px solid #c0392b; background: #fdf2f2; margin-bottom: 20px; animation: pulseAlert 1.8s ease-in-out infinite; }
+.dispatch-log { background: #1e1e1e; color: #ddd; padding: 14px; border-radius: 8px; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.dispatch-log-line { padding: 7px 0; border-bottom: 1px solid #ffffff18; }
+.dispatch-log-line:last-child { border-bottom: 0; }
+.dispatch-log-line small { display: block; color: #aeb8b1; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.dispatch-log-empty { color: #c3cbc6; }
+@keyframes pulseAlert { 0%, 100% { box-shadow: 0 0 0 0 #c0392b35; } 50% { box-shadow: 0 0 0 8px #c0392b00; } }
+@media (prefers-reduced-motion: reduce) { .door-knock-alert { animation: none; } }
