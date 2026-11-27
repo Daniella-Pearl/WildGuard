@@ -136,16 +136,21 @@ async function pollDashboardLivePanels() {
     if (state.page === "Overview") {
       const alerts = $("#dashboard-door-alerts");
       const log = $("#dashboard-dispatch-log");
+      const risk = $("#dashboard-zone-risk");
       if (alerts) alerts.innerHTML = doorKnockAlerts();
       if (log) log.innerHTML = dispatchLog();
+      if (risk) risk.innerHTML = zoneRiskSummary(scopeByPark(incidents(), "incidents"));
     }
     if (state.page === "Check-in" && ["admin", "lodge"].includes(state.role)) {
-      document.querySelectorAll("[data-guest-access-id]").forEach((cell) => {
-        const guest = latest.guests?.find((g) => g.id === cell.dataset.guestAccessId);
-        if (guest) cell.innerHTML = guest.accessibility
-          ? '<span class="badge HIGH">Deaf / HoH · visual alert + door-knock</span>'
-          : "—";
-      });
+      const accountability = guestAccountabilitySnapshot(
+        latest.guests || [], latest.checkins || [], latest.doorKnocks || [],
+      );
+      const summary = $("#guest-accountability-summary");
+      const rows = $("#guest-accountability-rows");
+      const empty = $("#guest-accountability-empty");
+      if (summary) summary.innerHTML = accountability.summary;
+      if (rows) rows.innerHTML = accountability.tableRows;
+      if (empty) empty.hidden = accountability.guestsCount > 0;
     }
     if (watchDeafAlerts) checkDeafAlerts();
   } catch {
@@ -583,6 +588,40 @@ function checkDeafAlerts() {
   }
 }
 
+function zoneRiskSummary(list) {
+  const verified = (list || []).filter((incident) => incident.status === "VERIFIED");
+  const escalations = (list || []).filter((incident) => incident.status === "ESCALATED");
+  const hazardCounts = new Map();
+  const zoneCounts = new Map();
+  for (const incident of verified) {
+    const type = incident.type || "Unspecified hazard";
+    hazardCounts.set(type, (hazardCounts.get(type) || 0) + 1);
+    if (!incident.park || !incident.zone) continue;
+    const key = `${incident.park}\u001f${incident.zone}`;
+    const group = zoneCounts.get(key) || { park: incident.park, zone: incident.zone, count: 0, types: new Map() };
+    group.count++;
+    group.types.set(type, (group.types.get(type) || 0) + 1);
+    zoneCounts.set(key, group);
+  }
+  const topHazard = [...hazardCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+  const highRiskZones = [...zoneCounts.values()]
+    .filter((group) => group.count >= 2)
+    .sort((a, b) => b.count - a.count || a.park.localeCompare(b.park) || a.zone.localeCompare(b.zone));
+  return `<article class="card zone-risk-card"><div class="card-head"><div><div class="card-title">Zone risk summary</div><div class="card-sub">Transparent rule: a zone is HIGH RISK at 2 or more VERIFIED incidents.</div></div></div>
+    <div class="risk-kpis">${stats([
+      ["Verified incidents", verified.length, "Confirmed by responders", "✓"],
+      ["Top reported hazard", topHazard ? `${esc(topHazard[0])} · ${topHazard[1]}` : "—", "Most common verified report type", "⚠"],
+      ["Active escalations", escalations.length, "Require response follow-up", "↑"],
+    ])}</div>
+    <div class="zone-risk-list">${highRiskZones.length
+      ? highRiskZones.slice(0, 8).map((group) => {
+        const topType = [...group.types.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+        return `<div class="zone-risk-item"><strong>⚠ ${esc(group.park)} · ${esc(group.zone)}: HIGH RISK</strong><span>${group.count} verified incident${group.count === 1 ? "" : "s"}${topType ? ` · most common: ${esc(topType[0])} (${topType[1]})` : ""}</span></div>`;
+      }).join("")
+      : '<div class="zone-risk-clear">No zone currently meets the high-risk rule.</div>'}</div>
+  </article>`;
+}
+
 function dashboard() {
   let r = state.role,
     rawAll = incidents(),
@@ -617,6 +656,7 @@ function dashboard() {
     "A shared picture of wildlife activity and safety across demonstration park zones.",
     act,
   );
+  lead += `<div id="dashboard-zone-risk">${zoneRiskSummary(all)}</div>`;
   if (r === "guest")
     return `${lead}<div class="banner"><div><h2>Safety information for your visit</h2><p>Current safety notices and practical next steps for guests in your zone. Tell lodge staff about access needs so they can arrange the right response.</p></div><button class="btn btn-gold" data-page="Accessibility">Set access needs</button></div>${openSOS ? `<div class="big-alert"><h3>Responder assistance is active</h3><p>${openSOS} request${openSOS === 1 ? "" : "s"} open in this demonstration environment.</p></div>` : ""}${stats(
       [
@@ -903,43 +943,76 @@ function dayCalendarHTML(base, selectedSet, readOnly = false) {
   </div>`;
 }
 
+function guestAccountabilitySnapshot(guests, checkins, doorKnocks) {
+  const rows = guests.map((guest) => {
+    const guestCheckins = checkins
+      .filter((c) => c.guestId === guest.id || (c.park === guest.park && c.room === guest.room))
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const latestCheckin = guestCheckins[0] || null;
+    const latestSafe = guestCheckins.find((c) => c.status === "I AM SAFE") || null;
+    const guestTasks = doorKnocks
+      .filter((task) => task.guestId === guest.id)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const pendingDoorKnock = guestTasks.some((task) => task.status === "PENDING");
+    const latestTask = guestTasks[0] || null;
+    const safeAfterLatestTask = latestSafe &&
+      (!latestTask || new Date(latestSafe.createdAt) >= new Date(latestTask.createdAt));
+    const needsHelp = latestCheckin?.status === "NEED_HELP";
+    const accounted = Boolean(safeAfterLatestTask && !pendingDoorKnock && !needsHelp);
+    const status = needsHelp && pendingDoorKnock
+      ? "NEED HELP · DOOR-KNOCK PENDING"
+      : needsHelp ? "NEED HELP"
+        : pendingDoorKnock ? "DOOR-KNOCK PENDING"
+          : accounted ? "SAFE"
+            : "UNACKNOWLEDGED";
+    const priority = needsHelp ? 0 : pendingDoorKnock ? 1 : accounted ? 3 : 2;
+    return { guest, latestCheckin, status, priority, accounted, pendingDoorKnock, needsHelp };
+  }).sort((a, b) => a.priority - b.priority ||
+    String(a.guest.room || "").localeCompare(String(b.guest.room || ""), undefined, { numeric: true }) ||
+    String(a.guest.name || "").localeCompare(String(b.guest.name || "")));
+  const pendingGuests = rows.filter((row) => row.pendingDoorKnock).length;
+  const accountedGuests = rows.filter((row) => row.accounted).length;
+  const unacknowledgedGuests = rows.filter((row) => row.status.includes("UNACKNOWLEDGED")).length;
+  const needsHelpGuests = rows.filter((row) => row.needsHelp).length;
+  const summary = `<div class="accountability-summary"><strong>Accounted for: ${accountedGuests} / ${rows.length} guests</strong><span>${pendingGuests} priority door-knock${pendingGuests === 1 ? "" : "s"} pending</span><span>${unacknowledgedGuests} unacknowledged</span>${needsHelpGuests ? `<span class="accountability-needs-help">${needsHelpGuests} need help</span>` : ""}</div>`;
+  const tableRows = rows.map(({ guest, latestCheckin, status }) => {
+    const statusClass = status.includes("NEED HELP") || status.includes("PENDING")
+      ? "accountability-priority"
+      : status === "SAFE" ? "accountability-safe" : "accountability-unacknowledged";
+    return `<tr>
+      <td>${esc(guest.room || "—")}</td>
+      <td>${esc(guest.name || "—")}</td>
+      <td>${guest.accessibility ? '<span class="badge HIGH">Deaf / HoH</span>' : "—"}</td>
+      <td><span class="accountability-status ${statusClass}">${esc(status)}</span></td>
+      <td>${esc(guest.park || "—")}</td>
+      <td>${latestCheckin ? new Date(latestCheckin.createdAt).toLocaleString() : "No check-in yet"}</td>
+    </tr>`;
+  }).join("");
+  return { summary, tableRows, guestsCount: rows.length };
+}
+
 function checkinPage() {
   const all = data().checkins || [];
   const guests = data().guests || [];
 
   // Admin & lodge manager: tourist records only + registration form
   if (["admin", "lodge"].includes(state.role)) {
+    const accountability = guestAccountabilitySnapshot(
+      guests,
+      all,
+      data().doorKnocks || [],
+    );
     return `${pageHead("Tourist check-ins", "Registered tourists and their safety status. Register a new tourist and allocate a room below.")}
-      ${guestRegistrationCard()}
+      <div id="guest-accountability-summary">${accountability.summary}</div>
       <article class="card table-wrap" style="margin-top:14px">
-        <div class="card-head"><div><div class="card-title">Tourist check-ins</div>
-        <div class="card-sub">Registered tourists appear here immediately; status updates after their first check-in.</div></div></div>
+        <div class="card-head"><div><div class="card-title">Room accountability</div>
+        <div class="card-sub">Priority order: help requests, pending physical door-knocks, unacknowledged guests, then safe.</div></div></div>
         <table class="table"><thead><tr>
-          <th>Guest</th><th>Room</th><th>Park</th><th>Stay dates</th>
-          <th>Access needs</th><th>Latest status</th><th>Recorded</th>
-        </tr></thead><tbody>
-        ${guests
-          .map((g) => {
-            const latest =
-              all.find((c) => c.guestId === g.id) ||
-              all.find(
-                (c) =>
-                  c.role === "guest" && c.park === g.park && c.room === g.room,
-              );
-            return `<tr>
-          <td>${esc(g.name)}</td>
-          <td>${esc(g.room || "—")}</td>
-          <td>${esc(g.park || "—")}</td>
-          <td>${esc((g.days || []).join(", ") || "—")}</td>
-          <td data-guest-access-id="${esc(g.id)}">${g.accessibility ? '<span class="badge HIGH">Deaf / HoH · visual alert + door-knock</span>' : "—"}</td>
-          <td>${latest ? (latest.status === "I AM SAFE" ? '<span class="badge">SAFE</span>' : '<span class="badge HIGH">NEEDS HELP</span>') : '<span class="badge">Not checked in</span>'}</td>
-          <td>${latest ? new Date(latest.createdAt).toLocaleString() : esc(g.createdAt ? new Date(g.createdAt).toLocaleString() : "Not yet")}</td>
-        </tr>`;
-          })
-          .join("")}
-        </tbody></table>
-        ${guests.length ? "" : '<div class="empty">No tourists registered yet.</div>'}
-      </article>`;
+          <th>Room</th><th>Guest</th><th>Accessibility</th><th>Safety status</th><th>Park</th><th>Last check-in</th>
+        </tr></thead><tbody id="guest-accountability-rows">${accountability.tableRows}</tbody></table>
+        <div id="guest-accountability-empty" class="empty" ${accountability.guestsCount ? "hidden" : ""}>No tourists registered yet.</div>
+      </article>
+      ${guestRegistrationCard()}`;
   }
 
   // Guest view: calendar + self check-in

@@ -412,7 +412,7 @@ function createIncident(p, channel = "PWA") {
   return i;
 }
 const USSD_MENU =
-  "CON WildGuard\n1. I am safe\n2. Report incident\n3. Request help (SOS)\n4. Check status";
+  "CON Welcome to WildGuard Access\n1. Report Wildlife / Trail Hazard\n2. Tourist Safety Check-In / SOS\n3. Staff Incident & Guest Check\n4. Park Safety & Emergency Info";
 async function handleUssdCore({ sessionId, phoneNumber, text = "" }) {
   if (!sessionId || !phoneNumber)
     throw new Error("sessionId and phoneNumber required.");
@@ -421,68 +421,119 @@ async function handleUssdCore({ sessionId, phoneNumber, text = "" }) {
     s = { sessionId, phoneNumber, step: "menu", draft: {}, createdAt: iso() };
     db.ussdSessions.push(s);
   }
-  const parts = String(text).split("*").filter(Boolean),
-    last = parts.at(-1) || "";
-  let response;
-  if (s.step === "menu") {
-    if (!last) response = USSD_MENU;
-    else if (last === "1") {
-      const c = {
-        id: ref("CHK"),
-        user: phoneNumber,
-        status: "I AM SAFE",
-        zone: "",
-        channel: "USSD",
-        createdAt: iso(),
-      };
-      db.checkins.unshift(c);
-      audit("Check-in via USSD", phoneNumber, c.id);
-      response = "END Safe check-in recorded. Stay safe.";
-    } else if (last === "2") {
-      s.step = "incident_type";
-      response = "CON Incident type\n1. Wildlife\n2. Road\n3. Flood\n4. Other";
-    } else if (last === "3") {
-      s.step = "sos_text";
-      response = "CON Briefly describe the emergency:";
-    } else if (last === "4") {
-      response = `END You have ${db.checkins.filter((c) => c.user === phoneNumber).length} check-in(s). ${db.sos.filter((x) => !["CLOSED", "ASSISTANCE_COMPLETED"].includes(x.status)).length} open SOS in the system.`;
-    } else response = USSD_MENU;
-  } else if (s.step === "incident_type") {
-    s.draft.type =
-      { 1: "Wildlife", 2: "Road", 3: "Flood", 4: "Other" }[last] || "Other";
-    s.step = "incident_desc";
-    response = "CON Short description of the incident:";
-  } else if (s.step === "incident_desc") {
-    const i = createIncident(
-      {
-        type: s.draft.type,
-        description: last,
-        reporter: phoneNumber,
-        channel: "USSD",
-      },
-      "USSD",
-    );
-    response = `END Report ${i.id} received. It is pending verification.`;
-  } else if (s.step === "sos_text") {
-    const x = {
-      id: ref("SOS"),
-      clientId: null,
-      name: phoneNumber,
-      park: "",
-      zone: "",
-      category: last,
-      channel: "USSD",
-      status: "RECEIVED",
-      notes: "",
-      createdAt: iso(),
-      updatedAt: iso(),
-    };
-    db.sos.unshift(x);
-    audit("SOS via USSD", phoneNumber, x.id);
-    response = `END SOS ${x.id} received.`;
-  } else response = "END Session ended.";
-  if (response.startsWith("END"))
-    db.ussdSessions = db.ussdSessions.filter((x) => x.sessionId !== sessionId);
+  const parts = String(text).split("*").filter(Boolean);
+  const last = parts.at(-1) || "";
+  let response = "CON Invalid choice. Please try again.";
+  const parks = ["Queen Elizabeth National Park", "Murchison Falls National Park", "Bwindi Impenetrable National Park"];
+  const zones = {
+    "Queen Elizabeth National Park": ["Mweya", "Ishasha", "Kasenyi", "Kyambura"],
+    "Murchison Falls National Park": ["Paraa", "Bugungu", "Pakwach Gate", "Chobe"],
+    "Bwindi Impenetrable National Park": ["Buhoma", "Ruhija", "Rushaga", "Nkuringo"],
+  };
+  const end = (message) => { response = `END ${message}`; };
+  const ask = (message, next) => { s.step = next; response = `CON ${message}`; };
+  const guestForRoom = (room) => db.guests.find((guest) =>
+    String(guest.room || "").toLowerCase() === String(room).toLowerCase(),
+  );
+  const staffNumbers = (process.env.AT_VERIFIER_NUMBERS || "").split(",").map((x) => x.trim()).filter(Boolean);
+
+  if (!last && s.step === "menu") {
+    response = USSD_MENU;
+  } else if (s.step === "menu") {
+    if (last === "1") ask("Select National Park:\n1. Queen Elizabeth NP\n2. Murchison Falls NP\n3. Bwindi Impenetrable NP", "report_park");
+    else if (last === "2") ask("Select language / Chagua lugha:\n1. English\n2. Kiswahili", "guest_language");
+    else if (last === "3") {
+      if (!staffNumbers.includes(String(phoneNumber).trim())) end("Staff actions are not enabled for this phone. Contact your administrator.");
+      else ask("Enter your staff name:", "staff_name");
+    } else if (last === "4") ask("Select Park:\n1. Queen Elizabeth NP\n2. Murchison Falls NP\n3. Bwindi Impenetrable NP", "info_park");
+  } else if (s.step === "report_park") {
+    const park = parks[Number(last) - 1];
+    if (!park) end("Invalid park selection. Start again.");
+    else { s.draft.park = park; ask(`Select Sector / Zone:\n${zones[park].map((zone, i) => `${i + 1}. ${zone}`).join("\n")}`, "report_zone"); }
+  } else if (s.step === "report_zone") {
+    const zone = zones[s.draft.park]?.[Number(last) - 1];
+    if (!zone) end("Invalid zone selection. Start again.");
+    else { s.draft.zone = zone; ask("Select hazard:\n1. Wildlife encounter\n2. Road / trail hazard\n3. Flood\n4. Other", "report_type"); }
+  } else if (s.step === "report_type") {
+    const type = { "1": "Wildlife encounter", "2": "Road / trail hazard", "3": "Flood", "4": "Other" }[last];
+    if (!type) end("Invalid hazard selection. Start again.");
+    else { s.draft.type = type; ask("Severity:\n1. High\n2. Medium\n3. Low", "report_severity"); }
+  } else if (s.step === "report_severity") {
+    const severity = { "1": "HIGH", "2": "MEDIUM", "3": "LOW" }[last];
+    if (!severity) end("Invalid severity. Start again.");
+    else { s.draft.severity = severity; ask("Briefly describe the hazard:", "report_description"); }
+  } else if (s.step === "report_description") {
+    if (!last) end("A short description is required. Start again.");
+    else {
+      const incident = createIncident({ type: s.draft.type, park: s.draft.park, zone: s.draft.zone, severity: s.draft.severity, description: last, reporter: phoneNumber }, "USSD");
+      end(`Report logged as ${incident.id} and is pending verification. No airtime is transferred automatically.`);
+    }
+  } else if (s.step === "guest_language") {
+    if (!["1", "2"].includes(last)) end("Invalid language selection. Start again.");
+    else { s.draft.language = last === "2" ? "sw" : "en"; ask(s.draft.language === "sw" ? "Menyu ya usalama:\n1. Niko salama\n2. SOS\n3. Tahadhari za hifadhi" : "Tourist Safety Menu:\n1. I Am SAFE (Check-In)\n2. SOS - Need Urgent Help\n3. View Active Park Alerts", "guest_menu"); }
+  } else if (s.step === "guest_menu") {
+    if (last === "1") { s.draft.action = "SAFE"; ask("Enter room / tent number, or 0 if you do not have one:", "guest_room"); }
+    else if (last === "2") ask("Emergency type:\n1. Wildlife\n2. Medical\n3. Lost / stranded\n4. Other", "guest_sos_type");
+    else if (last === "3") {
+      const alerts = db.incidents.filter((i) => ["VERIFIED", "ESCALATED"].includes(i.status)).slice(0, 2);
+      end(`Active park alerts:\n${alerts.length ? alerts.map((i) => `${i.type} at ${i.zone || "park"}`).join("\n") : "No active alerts."}`);
+    } else end("Invalid selection. Start again.");
+  } else if (s.step === "guest_sos_type") {
+    const category = { "1": "Wildlife danger", "2": "Medical", "3": "Lost / stranded", "4": "Other" }[last];
+    if (!category) end("Invalid emergency type. Start again.");
+    else { s.draft.category = category; s.draft.action = "SOS"; ask("Enter room / tent number, or 0 if you do not have one:", "guest_room"); }
+  } else if (s.step === "guest_room") {
+    const room = last === "0" ? "" : last.slice(0, 20);
+    const guest = room ? guestForRoom(room) : null;
+    if (s.draft.action === "SAFE") {
+      const checkin = { id: ref("CHK"), user: guest?.name || (room ? `Room ${room}` : phoneNumber), status: "I AM SAFE", zone: "USSD Check-in", channel: "USSD", createdAt: iso(), role: "guest", guestId: guest?.id || null, park: guest?.park || "", room };
+      db.checkins.unshift(checkin); audit("Check-in via USSD", checkin.user, checkin.id);
+      end(`SAFE check-in recorded${room ? ` for Room ${room}` : ""}. Lodge dashboard updated.`);
+    } else {
+      const sos = { id: ref("SOS"), name: guest?.name || (room ? `Room ${room}` : phoneNumber), guestId: guest?.id || null, room, park: guest?.park || "Unknown", zone: guest?.lodgingZone || guest?.zone || "Unknown", category: s.draft.category || "Emergency SOS", channel: "USSD", status: "RECEIVED", notes: "", createdAt: iso(), updatedAt: iso() };
+      db.sos.unshift(sos); audit("SOS via USSD", sos.name, sos.id);
+      end(`SOS ${sos.id} received for ${sos.name} and saved to the staff dashboard. If Deaf/HoH, stay somewhere safe; staff can follow up in person.`);
+    }
+  } else if (s.step === "staff_name") {
+    s.draft.staffName = last.slice(0, 80); ask(`Hello ${s.draft.staffName}. Select task:\n1. Verify hazard report\n2. Confirm Deaf guest door-knock\n3. Resolve incident`, "staff_task");
+  } else if (s.step === "staff_task") {
+    if (last === "1") { s.draft.task = "VERIFY"; ask("Enter incident reference:", "staff_incident"); }
+    else if (last === "2") { s.draft.task = "DOOR"; ask("Enter guest room number:", "staff_room"); }
+    else if (last === "3") { s.draft.task = "RESOLVE"; ask("Enter incident reference:", "staff_incident"); }
+    else end("Invalid task. Start again.");
+  } else if (s.step === "staff_incident") {
+    const incident = db.incidents.find((i) => i.id === last || i.id.endsWith(last));
+    if (!incident) end("Incident not found. Check the reference and try again.");
+    else if (s.draft.task === "VERIFY") {
+      incident.status = "VERIFIED"; incident.verifiedBy = `USSD:${s.draft.staffName}`; incident.updatedAt = iso();
+      createDoorKnocksForIncident(incident);
+      await notify(incident, incident.severity === "CRITICAL");
+      audit("Incident verified via USSD", s.draft.staffName, incident.id);
+      end(`Incident ${incident.id} verified. Configured alerts and accessibility tasks have been updated.`);
+    } else {
+      incident.status = "RESOLVED"; incident.updatedAt = iso(); audit("Incident resolved via USSD", s.draft.staffName, incident.id);
+      end(`Incident ${incident.id} marked resolved.`);
+    }
+  } else if (s.step === "staff_room") {
+    const task = db.doorKnocks.find((item) => item.room === last && item.status === "PENDING");
+    if (!task) end("No pending door-knock was found for that room.");
+    else { s.draft.room = last; s.draft.doorTaskId = task.id; ask("Outcome:\n1. Reached and safe\n2. Unavailable - escalate\n3. Needs assistance", "staff_door_outcome"); }
+  } else if (s.step === "staff_door_outcome") {
+    const task = db.doorKnocks.find((item) => item.id === s.draft.doorTaskId);
+    const outcome = { "1": "COMPLETED", "2": "ESCALATED", "3": "ESCALATED" }[last];
+    if (!task || !outcome) end("Invalid outcome. Start again.");
+    else { task.status = outcome; task.completedBy = s.draft.staffName; task.notes = last === "1" ? "Reached and safe" : last === "2" ? "Guest unavailable" : "Guest needs assistance"; task.completedAt = iso(); audit("Door-knock outcome via USSD", s.draft.staffName, task.id); end(`Room ${s.draft.room} door-knock recorded: ${task.notes}.`); }
+  } else if (s.step === "info_park") {
+    const park = parks[Number(last) - 1];
+    if (!park) end("Invalid park. Start again.");
+    else { s.draft.park = park; ask("Select information:\n1. Wildlife safety\n2. Trail and weather safety\n3. Emergency contacts", "info_topic"); }
+  } else if (s.step === "info_topic") {
+    if (last === "1") end("Keep a safe distance from wildlife. Never walk between lodges after dark. Follow ranger instructions.");
+    else if (last === "2") end("Check local advisories before river or gorge trails. Stay on marked tracks and alert staff about hazards.");
+    else if (last === "3") end("Contact park or lodge reception for current emergency numbers. Use SOS in this menu if you need urgent help.");
+    else end("Invalid information choice. Start again.");
+  }
+  if (response.startsWith("END")) db.ussdSessions = db.ussdSessions.filter((x) => x.sessionId !== sessionId);
   persist();
   return { response };
 }
@@ -964,119 +1015,6 @@ const api = async (req, res, url) => {
     return send(res, 200, {
       incident: i,
       notifications: db.notifications.filter((n) => n.incidentId === id),
-    });
-  }
-  if (req.method === "POST" && url.pathname === "/api/ussd") {
-    const p = await body(req);
-    let message = "",
-      continueSession = true;
-    const session = p.sessionId || crypto.randomUUID(),
-      text = String(p.text || "")
-        .split("*")
-        .filter(Boolean),
-      step = text.length,
-      last = text.at(-1) || "";
-    if (!last) {
-      message =
-        "WILDGUARD ACCESS\n1. Report wildlife hazard\n2. Report wildlife sighting\n3. Report environmental hazard\n4. Emergency SOS\n5. SAFE check-in\n6. Check report status\n7. Help";
-    } else if (step === 1 && last === "4") {
-      const s = {
-        id: ref("SOS"),
-        name: `Phone ${String(p.phoneNumber || "").slice(-4)}`,
-        park: "Queen Elizabeth National Park",
-        zone: "Mweya Peninsula",
-        category: "Emergency SOS",
-        channel: "USSD",
-        status: "RECEIVED",
-        createdAt: iso(),
-        notes: "",
-      };
-      db.sos.unshift(s);
-      audit("SOS received by USSD", s.name, s.id);
-      persist();
-      message = `SOS received. Reference ${s.id}. Responders will be notified when available.`;
-      continueSession = false;
-    } else if (step === 1 && last === "5") {
-      const c = {
-        id: ref("SAFE"),
-        user: `Phone ${String(p.phoneNumber || "").slice(-4)}`,
-        status: "I AM SAFE",
-        channel: "USSD",
-        zone: "Not provided",
-        createdAt: iso(),
-      };
-      db.checkins.unshift(c);
-      persist();
-      message = `SAFE check-in recorded. Ref ${c.id}.`;
-      continueSession = false;
-    } else if (step === 1 && last === "6") {
-      message = "Enter incident reference to check status.";
-    } else if (step === 2 && text[0] === "6") {
-      const i = db.incidents.find((x) => x.id === last);
-      message = i
-        ? `${i.id}: ${i.status}. ${i.type}, ${i.zone}.`
-        : "Report not found. Check the reference and try again.";
-      continueSession = false;
-    } else if (step === 1 && ["1", "2", "3"].includes(last)) {
-      message = "Select park:\n1. Queen Elizabeth\n2. Murchison Falls";
-    } else if (step === 2 && ["1", "2", "3"].includes(text[0])) {
-      message =
-        "Select area:\n1. Kasenyi Track\n2. Mweya Peninsula\n3. Paraa Ferry Approach\n4. North Bank Trail";
-    } else if (step === 3) {
-      message = "Describe briefly (or enter severity LOW, MEDIUM, HIGH):";
-    } else if (step === 4) {
-      message = "Submit this report?\n1. Confirm\n2. Cancel";
-    } else if (step === 5 && last === "2") {
-      message = "Report cancelled. No incident was submitted.";
-      continueSession = false;
-    } else if (step === 5 && last === "1") {
-      const type =
-        text[0] === "2"
-          ? "Wildlife sighting"
-          : text[0] === "3"
-            ? "Environmental hazard"
-            : "Dangerous wildlife encounter";
-      const park =
-        text[1] === "2"
-          ? "Murchison Falls National Park"
-          : "Queen Elizabeth National Park";
-      const areas = [
-        "Kasenyi Track",
-        "Mweya Peninsula",
-        "Paraa Ferry Approach",
-        "North Bank Trail",
-      ];
-      const zone = areas[Math.max(0, Math.min(3, Number(text[2]) - 1))];
-      const result = createIncident(
-        {
-          type,
-          park,
-          zone,
-          description: text[3] || "Reported by USSD user",
-          severity: /^(LOW|MEDIUM|HIGH|CRITICAL)$/i.test(text[3] || "")
-            ? (text[3] || "").toUpperCase()
-            : "MEDIUM",
-          reporter: `USSD ${String(p.phoneNumber || "").slice(-4)}`,
-        },
-        "USSD",
-      );
-      message = `Report received by WildGuard. Ref ${result.id}. It is pending verification.`;
-      continueSession = false;
-    } else {
-      message = "Invalid choice. Start again and choose a listed option.";
-      continueSession = false;
-    }
-    db.ussdSessions.unshift({
-      session,
-      phone: String(p.phoneNumber || ""),
-      text: p.text || "",
-      response: message,
-      at: iso(),
-    });
-    persist();
-    return send(res, 200, {
-      response: `${continueSession ? "CON" : "END"} ${message}`,
-      sessionId: session,
     });
   }
   if (req.method === "POST" && url.pathname === "/api/sms/inbound") {
