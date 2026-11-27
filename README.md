@@ -24,3 +24,29 @@ cp .env.example .env          # edit if you need AT integration
 cp config/zones.example.json config/zones.json        # optional
 cp config/contacts.example.json config/contacts.json  # optional
 npm start                     # http://localhost:3000
+
+---
+
+## Airtime rewards
+
+When an incident is **verified** from any channel (web dashboard, USSD staff
+menu, or `VERIFY <id>` SMS), WildGuard automatically sends one UGX airtime
+reward to the reporter:
+
+- The reporter's phone is taken from the report's **Phone for airtime reward**
+  field (pre-filled for signed-in guests), the USSD/SMS sender number, or the
+  registered guest's contact when the reporter name/room matches a guest.
+- `AT_AIRTIME_REWARD_AMOUNT` (default `5000`) sets the UGX amount.
+- Exactly **one** reward is created per incident, even if verification is
+  attempted twice. Records and status live on the **Rewards** page.
+- `AT_MODE=simulator` records a `SIMULATED` transaction and transfers nothing.
+- `AT_MODE=sandbox` posts to the Africa's Talking **Sandbox** Airtime endpoint
+  (simulator handsets only). Sandbox credentials must be configured.
+- `AT_MODE=live` posts to the production Airtime API. This needs both live
+  credentials and `AT_LIVE_AUTO_AIRTIME=true`; without the opt-in the reward is
+  recorded as `AWAITING_LIVE_OPT_IN` and no money is spent.
+- If no phone number can be found, the reward is recorded as
+  `SKIPPED_NO_PHONE`. An admin can open Rewards → **Approve & Dispatch** and
+  supply the number to retry.
+
+Run the reward-flow tests (isolated data, no real airtime) with `npm test`.

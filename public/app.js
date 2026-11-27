@@ -1151,25 +1151,28 @@ function checkinPage() {
 
 function rewardsPage() {
   let list = data().rewards || [],
-    can = ["admin", "ranger"].includes(state.role);
-  return `${pageHead("Community rewards", "A verified report may be reviewed for an airtime reward under policy.", can && incidents().some((i) => i.status === "VERIFIED") ? '<button class="btn btn-primary" data-action="reward">◇ Review reward</button>' : "")}<div class="offline-banner"><strong>Simulator mode.</strong> Reward records below are simulated or awaiting administrative review; no airtime has been transferred.</div>${stats(
+    can = ["admin", "lodge"].includes(state.role),
+    mode = data().mode || "simulator",
+    sent = list.filter((x) => ["SENT", "SIMULATED"].includes(x.status)).length;
+  const banner =
+    mode === "live"
+      ? "<strong>Live airtime mode.</strong> Verified reports dispatch real UGX airtime through Africa’s Talking. Check each transaction status before treating a reward as delivered."
+      : mode === "sandbox"
+        ? "<strong>AT Sandbox mode.</strong> Verified reports dispatch through Africa’s Talking Sandbox; airtime lands in the simulator, not on a real handset."
+        : "<strong>Simulator mode.</strong> Rewards are recorded for demonstration only; no airtime was transferred.";
+  return `${pageHead("Community rewards", "Airtime is sent automatically to the reporter when their incident is verified.", can && incidents().some((i) => i.status === "VERIFIED") ? '<button class="btn btn-primary" data-action="reward">◇ Record review</button>' : "")}<div class="offline-banner">${banner}</div>${stats(
     [
-      ["Transactions", list.length, "All recorded reward requests", "◇"],
-      [
-        "Simulated / review",
-        list.filter((x) => x.status !== "COMPLETED").length,
-        "No real payout shown",
-        "◷",
-      ],
+      ["Transactions", list.length, "All recorded airtime rewards", "◇"],
+      ["Dispatched", sent, "Sent or simulated", "↗"],
       [
         "Eligible reports",
         incidents().filter((x) => x.status === "VERIFIED").length,
         "Verification is required",
         "✓",
       ],
-      ["Policy", "Review", "Duplicate and policy checks required", "⚖"],
+      ["Default amount", `UGX ${Number(list[0]?.amount || 5000).toLocaleString()}`, "Set with AT_AIRTIME_REWARD_AMOUNT", "⚙"],
     ],
-  )}<article class="card table-wrap"><table class="table"><thead><tr><th>Reference</th><th>Reporter</th><th>Verified report</th><th>Reward</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead><tbody>${list.map((x) => `<tr><td>${esc(x.reference || x.id)}</td><td>${esc(x.reporter)}</td><td>${esc(x.incidentId)}</td><td>${Number(x.amount).toLocaleString()} ${esc(x.currency)}</td><td>${badge(x.status)}</td><td>${new Date(x.createdAt).toLocaleString()}</td><td>${x.status !== "APPROVED" && ["admin", "lodge"].includes(state.role) ? `<button class="btn btn-primary btn-small" data-action="approve-reward" data-id="${esc(x.id)}">Approve &amp; Dispatch</button>` : ""}</td></tr>`).join("")}</tbody></table>${list.length ? "" : '<div class="empty">No reward transactions yet.</div>'}</article>`;
+  )}<article class="card table-wrap"><table class="table"><thead><tr><th>Reference</th><th>Reporter</th><th>Airtime phone</th><th>Verified report</th><th>Reward</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead><tbody>${list.map((x) => `<tr><td>${esc(x.reference || x.id)}</td><td>${esc(x.reporter)}</td><td>${esc(x.phone || "—")}</td><td>${esc(x.incidentId)}</td><td>${Number(x.amount).toLocaleString()} ${esc(x.currency)}</td><td>${badge(x.status)}${x.error ? `<div class="small-muted">${esc(x.error)}</div>` : ""}</td><td>${new Date(x.createdAt).toLocaleString()}</td><td>${!["SENT", "SIMULATED"].includes(x.status) && can ? `<button class="btn btn-primary btn-small" data-action="approve-reward" data-id="${esc(x.id)}">Approve &amp; Dispatch</button>` : ""}</td></tr>`).join("")}</tbody></table>${list.length ? "" : '<div class="empty">No reward transactions yet. Verify an incident to send airtime to its reporter.</div>'}</article>`;
 }
 
 function accessPage() {
@@ -1404,14 +1407,15 @@ function reportModal() {
   const zones = data().zones || [],
     parks = [...new Set(zones.map((z) => z.park).filter(Boolean))],
     park = state.park || parks[0] || "",
-    noZones = !zones.length;
+    noZones = !zones.length,
+    myGuest = (data().guests || []).find((g) => g.id === state.guestId);
   const zoneOptions = zones
     .filter((z) => z.park === park)
     .map((z) => `<option>${esc(z.zone)}</option>`)
     .join("");
   modal(
     "Report a safety incident",
-    `${noZones ? '<div class="offline-banner"><strong>No zones configured.</strong> Ask the administrator to set up <code>config/zones.json</code>.</div>' : ""}<form id="report-form"><div class="form-grid"><div class="form-group"><label>Report type *</label><select name="type" class="field" required><option>Dangerous wildlife encounter</option><option>Wildlife near lodge</option><option>Wildlife near settlement</option><option>Dangerous road crossing</option><option>Trail obstruction</option><option>Flooding</option><option>Damaged infrastructure</option><option>Environmental hazard</option><option>General emergency</option><option>Wildlife sighting</option></select></div><div class="form-group"><label>Severity</label><select name="severity" class="field"><option>MEDIUM</option><option>LOW</option><option>HIGH</option><option>CRITICAL</option></select></div><div class="form-group"><label>Park *</label>${parkSelectHTML("park", park).replace("<select ", '<select id="park-select" ')}</div><div class="form-group"><label>Zone *</label><select name="zone" id="zone-select" class="field" required ${noZones ? "disabled" : ""}>${zoneOptions || '<option value="">No zones</option>'}</select></div><div class="form-group"><label>Wildlife species, if known</label><input name="species" class="field" placeholder="e.g. elephant"></div><div class="form-group"><label>Reporter display name</label><input name="reporter" class="field"></div><div class="form-group full"><label>Description *</label><textarea name="description" class="field" required maxlength="1000" placeholder="What did you observe? Share practical details without approaching wildlife."></textarea><span class="helper">Do not approach animals or enter restricted areas to collect evidence.</span></div><div class="form-group full"><label>Location permission</label><button type="button" class="btn btn-outline btn-small" id="gps-btn">⌖ Use my location</button><span class="helper" id="gps-note">Optional. Uses device GPS only after you grant permission.</span><input type="hidden" name="lat"><input type="hidden" name="lng"></div></div><div class="form-actions"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary" type="submit" ${noZones ? "disabled" : ""}>Save report</button></div></form>`,
+    `${noZones ? '<div class="offline-banner"><strong>No zones configured.</strong> Ask the administrator to set up <code>config/zones.json</code>.</div>' : ""}<form id="report-form"><div class="form-grid"><div class="form-group"><label>Report type *</label><select name="type" class="field" required><option>Dangerous wildlife encounter</option><option>Wildlife near lodge</option><option>Wildlife near settlement</option><option>Dangerous road crossing</option><option>Trail obstruction</option><option>Flooding</option><option>Damaged infrastructure</option><option>Environmental hazard</option><option>General emergency</option><option>Wildlife sighting</option></select></div><div class="form-group"><label>Severity</label><select name="severity" class="field"><option>MEDIUM</option><option>LOW</option><option>HIGH</option><option>CRITICAL</option></select></div><div class="form-group"><label>Park *</label>${parkSelectHTML("park", park).replace("<select ", '<select id="park-select" ')}</div><div class="form-group"><label>Zone *</label><select name="zone" id="zone-select" class="field" required ${noZones ? "disabled" : ""}>${zoneOptions || '<option value="">No zones</option>'}</select></div><div class="form-group"><label>Wildlife species, if known</label><input name="species" class="field" placeholder="e.g. elephant"></div><div class="form-group"><label>Reporter display name</label><input name="reporter" class="field"></div><div class="form-group"><label>Phone for airtime reward</label><input name="reporterPhone" class="field" placeholder="+2567XXXXXXXX" value="${esc(myGuest?.contact || "")}"><span class="helper">Used only to send your airtime if this report is verified.</span></div><div class="form-group full"><label>Description *</label><textarea name="description" class="field" required maxlength="1000" placeholder="What did you observe? Share practical details without approaching wildlife."></textarea><span class="helper">Do not approach animals or enter restricted areas to collect evidence.</span></div><div class="form-group full"><label>Location permission</label><button type="button" class="btn btn-outline btn-small" id="gps-btn">⌖ Use my location</button><span class="helper" id="gps-note">Optional. Uses device GPS only after you grant permission.</span><input type="hidden" name="lat"><input type="hidden" name="lng"></div></div><div class="form-actions"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary" type="submit" ${noZones ? "disabled" : ""}>Save report</button></div></form>`,
   );
   $("#park-select").onchange = () => {
     $("#zone-select").innerHTML =
@@ -1446,6 +1450,7 @@ function reportModal() {
     p.lat = p.lat ? +p.lat : null;
     p.lng = p.lng ? +p.lng : null;
     p.clientId = uuid();
+    p.guestId = state.guestId || null;
     p.channel = "PWA";
     const b = e.target.querySelector("[type=submit]");
     b.disabled = true;
@@ -1605,12 +1610,18 @@ async function act(kind, id) {
   }
   
   if (kind === "approve-reward") {
+    const reward = (data().rewards || []).find((x) => x.id === id);
+    let phone = reward?.phone || "";
+    if (!phone) {
+      phone = window.prompt("Enter the reporter's phone number for this airtime reward (+256…)")?.trim() || "";
+      if (!phone) return;
+    }
     try {
-      await q("/api/rewards/approve", {
+      const d = await q("/api/rewards/approve", {
         method: "POST",
-        body: JSON.stringify({ id: id, actor: roleNames[state.role] })
+        body: JSON.stringify({ id: id, actor: roleNames[state.role], phone })
       });
-      toast("Reward approved in the demo; no airtime was transferred.");
+      toast(d.alreadyDispatched ? "Reward was already dispatched." : `Reward ${String(d.reward.status).toLowerCase()}.`);
       await refresh();
     } catch (e) { sayErr(e); }
     return;
@@ -1747,7 +1758,7 @@ function rewardModal() {
   }
   modal(
     "Review an airtime reward",
-    `<div class="offline-banner"><strong>Simulation only.</strong> This creates a pending review record; it will not send airtime.</div><form id="reward-form"><div class="form-group"><label>Verified report *</label><select class="field" name="incidentId">${options.map((i) => `<option value="${esc(i.id)}">${esc(i.id)} · ${esc(i.type)} · ${esc(i.zone)}</option>`).join("")}</select></div><div class="form-group" style="margin-top:12px"><label>Proposed amount (UGX)</label><input class="field" type="number" name="amount" min="0" max="50000" value="5000"></div><div class="form-actions"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary">Queue for review</button></div></form>`,
+    `<div class="offline-banner"><strong>Manual review only.</strong> Airtime is sent automatically when the report is verified. Use this only if the automatic reward did not run.</div><form id="reward-form"><div class="form-group"><label>Verified report *</label><select class="field" name="incidentId">${options.map((i) => `<option value="${esc(i.id)}">${esc(i.id)} · ${esc(i.type)} · ${esc(i.zone)}</option>`).join("")}</select></div><div class="form-group" style="margin-top:12px"><label>Proposed amount (UGX)</label><input class="field" type="number" name="amount" min="0" max="50000" value="5000"></div><div class="form-actions"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary">Queue for review</button></div></form>`,
   );
   $("#reward-form").onsubmit = async (e) => {
     e.preventDefault();
@@ -1760,7 +1771,7 @@ function rewardModal() {
         }),
       });
       closeModal();
-      toast(`Queued for admin review · ${d.transaction.reference}`);
+      toast(d.deduped ? `Reward already recorded · ${d.transaction.reference}` : `Reward recorded · ${d.transaction.reference}`);
       await refresh();
     } catch (e) {
       sayErr(e);

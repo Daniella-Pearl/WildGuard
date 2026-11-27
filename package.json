@@ -5,7 +5,8 @@
   "description": "Community-powered wildlife safety demonstration platform",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=20"

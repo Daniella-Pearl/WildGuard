@@ -27,7 +27,9 @@ function loadEnvFile(file) {
   }
 }
 loadEnvFile(path.join(ROOT, ".env"));
-const DATA_DIR = path.join(ROOT, "data");
+const DATA_DIR = process.env.WG_DATA_DIR
+  ? path.resolve(process.env.WG_DATA_DIR)
+  : path.join(ROOT, "data");
 const DB_FILE = path.join(DATA_DIR, "demo-db.json");
 const PORT = Number(process.env.PORT || 3000);
 const AT_MODE = process.env.AT_MODE || "simulator";
@@ -231,6 +233,125 @@ function normalizeGuestPhone(value) {
   if (/^0\d{9}$/.test(phone)) phone = `+256${phone.slice(1)}`;
   else if (/^256\d{9}$/.test(phone)) phone = `+${phone}`;
   return /^\+[1-9]\d{7,14}$/.test(phone) ? phone : "";
+}
+
+const AIRTIME_ENDPOINTS = {
+  sandbox: "https://api.sandbox.africastalking.com/version1/airtime/send",
+  live: "https://api.africastalking.com/version1/airtime/send",
+};
+const DEFAULT_AIRTIME_REWARD_UGX = 5000;
+function configuredAirtimeAmount() {
+  const amount = Number(process.env.AT_AIRTIME_REWARD_AMOUNT);
+  // Uganda networks accept UGX 50–200,000; the UI caps manual amounts at 50,000.
+  return Number.isFinite(amount) && amount > 0
+    ? Math.min(50000, Math.max(50, Math.round(amount)))
+    : DEFAULT_AIRTIME_REWARD_UGX;
+}
+function reporterPhoneFor(incident) {
+  const supplied = normalizeGuestPhone(
+    incident.reporterPhone || incident.phoneNumber || "",
+  );
+  if (supplied) return supplied;
+  const reporter = String(incident.reporter || "")
+    .trim()
+    .toLocaleLowerCase();
+  if (!reporter) return "";
+  const guest = db.guests.find((candidate) => {
+    if (
+      incident.park &&
+      String(candidate.park || "").toLocaleLowerCase() !==
+        String(incident.park).toLocaleLowerCase()
+    )
+      return false;
+    return [candidate.name, candidate.room, candidate.room && `Room ${candidate.room}`]
+      .filter(Boolean)
+      .some(
+        (value) => String(value).trim().toLocaleLowerCase() === reporter,
+      );
+  });
+  return guest ? normalizeGuestPhone(guest.contact) : "";
+}
+// One reward per incident. All verification channels (PWA, USSD and SMS) call
+// this, so a verified report always produces a single airtime transaction.
+async function rewardVerifiedIncident(incident, actor = "System", existing = null) {
+  if (!incident || incident.status !== "VERIFIED") return existing;
+  let reward = existing;
+  if (!reward) {
+    const duplicate = db.rewards.find((item) => item.incidentId === incident.id);
+    if (duplicate) return duplicate;
+    reward = {
+      id: ref("RW"),
+      reference: ref("REW"),
+      reporter: incident.reporter || "Anonymous",
+      incidentId: incident.id,
+      phone: reporterPhoneFor(incident),
+      amount: configuredAirtimeAmount(),
+      currency: "UGX airtime",
+      channel: "AIRTIME",
+      mode: AT_MODE,
+      actor,
+      createdAt: iso(),
+    };
+  }
+  const finish = (status, extra = {}) => {
+    Object.assign(reward, extra, { status, updatedAt: iso() });
+    if (!existing) db.rewards.unshift(reward);
+    audit(`Airtime reward ${status.toLowerCase()}`, actor, reward.reference);
+    persist();
+    return reward;
+  };
+  if (!reward.phone)
+    return finish("SKIPPED_NO_PHONE", {
+      error: "No phone number on the report and no matching guest contact.",
+    });
+  if (AT_MODE === "simulator")
+    return finish("SIMULATED", {
+      note: "Simulator mode: no airtime was transferred.",
+    });
+  if (AT_MODE === "live" && process.env.AT_LIVE_AUTO_AIRTIME !== "true")
+    return finish("AWAITING_LIVE_OPT_IN", {
+      note: "Set AT_LIVE_AUTO_AIRTIME=true to enable live airtime dispatch.",
+    });
+  try {
+    const result = await atRequest(AIRTIME_ENDPOINTS[AT_MODE], {
+      recipients: JSON.stringify([
+        { phoneNumber: reward.phone, amount: `UGX ${reward.amount}` },
+      ]),
+      requestMetadata: JSON.stringify({
+        incidentId: incident.id,
+        reference: reward.reference,
+      }),
+    });
+    const entry = Array.isArray(result?.responses) ? result.responses[0] : null;
+    const sent = entry?.status === "Sent";
+    const extra = {
+      providerResult: result,
+      providerStatus: entry?.status || result?.status || null,
+      providerRequestId:
+        entry?.requestId && entry.requestId !== "None" ? entry.requestId : null,
+    };
+    if (!sent)
+      extra.error = String(
+        entry?.errorMessage ||
+          result?.errorMessage ||
+          "Africa's Talking rejected the airtime request.",
+      );
+    return finish(sent ? "SENT" : "FAILED", extra);
+  } catch (error) {
+    return finish("FAILED", { error: error.message });
+  }
+}
+function rewardOutcomeText(reward) {
+  if (!reward) return "";
+  if (reward.status === "SENT")
+    return `UGX ${reward.amount} airtime sent to ${reward.phone}.`;
+  if (reward.status === "SIMULATED")
+    return `UGX ${reward.amount} airtime simulated for ${reward.phone} (no transfer).`;
+  if (reward.status === "SKIPPED_NO_PHONE")
+    return "Airtime skipped: reporter has no phone number on file.";
+  if (reward.status === "AWAITING_LIVE_OPT_IN")
+    return `UGX ${reward.amount} reward queued for live dispatch.`;
+  return `Airtime reward ${reward.status.toLowerCase()}; see the rewards page.`;
 }
 function liveControlAuthorized(req) {
   const expected = process.env.AT_LIVE_CONTROL_TOKEN || "";
@@ -523,6 +644,8 @@ function createIncident(p, channel = "PWA") {
     lat: hasLat ? Number(p.lat) : (z?.lat ?? null),
     lng: hasLng ? Number(p.lng) : (z?.lng ?? null),
     reporter: String(p.reporter || "Anonymous"),
+    reporterPhone: normalizeGuestPhone(p.reporterPhone || p.phone || "") || null,
+    guestId: p.guestId || null,
     channel,
     createdAt: iso(),
     verifiedBy: null,
@@ -596,10 +719,10 @@ async function handleUssdCore({ sessionId, phoneNumber, text = "", source = "Afr
   } else if (s.step === "report_description") {
     if (!last) end("A short description is required. Start again.");
     else {
-      const incident = createIncident({ type: s.draft.type, park: s.draft.park, zone: s.draft.zone, severity: s.draft.severity, description: last, reporter: phoneNumber }, "USSD");
+      const incident = createIncident({ type: s.draft.type, park: s.draft.park, zone: s.draft.zone, severity: s.draft.severity, description: last, reporter: phoneNumber, reporterPhone: phoneNumber }, "USSD");
       recorded = `Incident report created: ${incident.id}`;
       recordId = incident.id;
-      end(`Report logged as ${incident.id} and is pending verification. No airtime is transferred automatically.`);
+      end(`Report logged as ${incident.id}. If verified, you will receive an airtime reward on this number.`);
     }
   } else if (s.step === "guest_language") {
     if (!["1", "2"].includes(last)) end("Invalid language selection. Start again.");
@@ -645,10 +768,11 @@ async function handleUssdCore({ sessionId, phoneNumber, text = "", source = "Afr
       incident.status = "VERIFIED"; incident.verifiedBy = `USSD:${s.draft.staffName}`; incident.updatedAt = iso();
       createDoorKnocksForIncident(incident);
       await notify(incident, incident.severity === "CRITICAL");
+      const reward = await rewardVerifiedIncident(incident, `USSD:${s.draft.staffName}`);
       audit("Incident verified via USSD", s.draft.staffName, incident.id);
       recorded = `Incident verified: ${incident.id}`;
       recordId = incident.id;
-      end(`Incident ${incident.id} verified. Configured alerts and accessibility tasks have been updated.`);
+      end(`Incident ${incident.id} verified. Alerts updated. ${rewardOutcomeText(reward)}`);
     } else {
       incident.status = "RESOLVED"; incident.updatedAt = iso(); audit("Incident resolved via USSD", s.draft.staffName, incident.id);
       recorded = `Incident resolved: ${incident.id}`;
@@ -743,7 +867,8 @@ async function handleSmsCore({ from, text }) {
       i.updatedAt = iso();
       audit("Incident verify (SMS)", from, id);
       await notify(i, i.severity === "CRITICAL");
-      reply = `WildGuard: ${id} verified.`;
+      const reward = await rewardVerifiedIncident(i, `SMS:${from}`);
+      reply = `WildGuard: ${id} verified. ${rewardOutcomeText(reward)}`;
     }
   }
   persist();
@@ -872,11 +997,19 @@ const api = async (req, res, url) => {
     }
     audit(`Incident ${action}`, p.actor || "Unknown", id);
     persist();
+    let reward = null;
+    if (action === "verify") {
+      try {
+        reward = await rewardVerifiedIncident(i, p.actor || "Unknown");
+      } catch (error) {
+        console.error("Airtime reward failed:", error);
+      }
+    }
     if (["VERIFIED", "ESCALATED"].includes(to)) {
       void notify(i, i.severity === "CRITICAL" || action === "escalate")
         .catch((error) => console.error(`Incident ${action} saved, but dispatch setup failed:`, error));
     }
-    return send(res, 200, { incident: i, notificationQueued: ["VERIFIED", "ESCALATED"].includes(to) });
+    return send(res, 200, { incident: i, reward, notificationQueued: ["VERIFIED", "ESCALATED"].includes(to) });
   }
   if (req.method === "POST" && url.pathname === "/api/sos") {
     if (requireLiveControl(req, res)) return;
@@ -982,16 +1115,21 @@ const api = async (req, res, url) => {
       return send(res, 409, {
         error: "Only VERIFIED incidents can be rewarded.",
       });
+    const existing = db.rewards.find((x) => x.incidentId === i.id);
+    if (existing) return send(res, 200, { transaction: existing, deduped: true });
     const amount = Number(p.amount);
     if (!Number.isFinite(amount) || amount < 0 || amount > 50000)
       return send(res, 400, { error: "Amount must be between 0 and 50000." });
     const tx = {
       id: ref("RW"),
-      reference: ref("REV"),
+      reference: ref("REW"),
       reporter: i.reporter,
       incidentId: i.id,
+      phone: reporterPhoneFor(i),
       amount,
       currency: "UGX airtime",
+      channel: "AIRTIME",
+      mode: AT_MODE,
       status: "PENDING_REVIEW",
       createdAt: iso(),
     };
@@ -1210,6 +1348,7 @@ const api = async (req, res, url) => {
       ).slice(0, 500);
       const n = await notify(i, i.severity === "CRITICAL");
       i.lastNotificationId = n.id;
+      i.lastReward = (await rewardVerifiedIncident(i, actor))?.id || null;
     }
     if (action === "reject") i.status = "REJECTED";
     if (action === "escalate") {
@@ -1497,10 +1636,20 @@ if (req.method === "PATCH" && url.pathname.match(/^\/api\/guests\/[^/]+\/days$/)
     const p = await body(req);
     const r = db.rewards.find((x) => x.id === p.id);
     if (!r) return send(res, 404, { error: "Reward not found" });
-    r.status = "APPROVED";
-    audit("Reward approved & dispatched", p.actor || "Admin", r.id);
-    persist();
-    return send(res, 200, { reward: r });
+    const incident = db.incidents.find((x) => x.id === r.incidentId);
+    if (!incident || incident.status !== "VERIFIED")
+      return send(res, 409, {
+        error: "Airtime can only be dispatched for a verified report.",
+      });
+    if (["SENT", "SIMULATED"].includes(r.status))
+      return send(res, 200, { reward: r, alreadyDispatched: true });
+    if (p.phone) r.phone = normalizeGuestPhone(p.phone) || r.phone;
+    const dispatched = await rewardVerifiedIncident(
+      incident,
+      p.actor || "Admin",
+      r,
+    );
+    return send(res, 200, { reward: dispatched });
   }
 
   send(res, 404, { error: "Route not found" });
