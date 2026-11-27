@@ -319,6 +319,8 @@ function createIncident(p, channel = "PWA") {
   if (!p.type || !p.description)
     throw new Error("Type and description are required.");
   const z = db.zones.find((x) => x.zone === p.zone && x.park === p.park);
+  const hasLat = p.lat !== null && p.lat !== undefined && p.lat !== "" && Number.isFinite(Number(p.lat));
+  const hasLng = p.lng !== null && p.lng !== undefined && p.lng !== "" && Number.isFinite(Number(p.lng));
   const i = {
     id: ref("WG"),
     type: String(p.type).slice(0, 100),
@@ -330,8 +332,8 @@ function createIncident(p, channel = "PWA") {
       : "MEDIUM",
     status: "PENDING_VERIFICATION",
     description: String(p.description).slice(0, 1000),
-    lat: Number.isFinite(+p.lat) ? +p.lat : (z?.lat ?? null),
-    lng: Number.isFinite(+p.lng) ? +p.lng : (z?.lng ?? null),
+    lat: hasLat ? Number(p.lat) : (z?.lat ?? null),
+    lng: hasLng ? Number(p.lng) : (z?.lng ?? null),
     reporter: String(p.reporter || "Anonymous"),
     channel,
     createdAt: iso(),

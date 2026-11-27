@@ -1,4 +1,4 @@
-const CACHE = "wildguard-shell-v5";
+const CACHE = "wildguard-shell-v8";
 const SHELL = ["/", "/styles.css", "/app.js", "/manifest.json", "/icon.svg", "/offline.html"];
 self.addEventListener("install", (e) =>
   e.waitUntil(

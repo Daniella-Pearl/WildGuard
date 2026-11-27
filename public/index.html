@@ -1,28 +1,104 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#102b23">
-  <meta name="description" content="Community-powered wildlife corridor and tourism safety platform">
-  <link rel="manifest" href="/manifest.json">
-  <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icon.svg">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="WildGuard">
-  <link rel="stylesheet" href="/styles.css">
-  <title>WildGuard Access</title>
-</head>
-<body>
-  <noscript>
-    <div style="max-width:560px;margin:40px auto;padding:20px;font:15px/1.6 system-ui,sans-serif;background:#fff;border:1px solid #e5eae5;border-radius:12px">
-      <h1 style="margin-top:0;font-size:20px">WildGuard Access needs JavaScript</h1>
-      <p>This app relies on JavaScript for offline queues, maps, and responder tools. Enable JavaScript and reload, or use the SMS / USSD channels described in your lodge safety card.</p>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#102b23" />
+    <meta
+      name="description"
+      content="Community-powered wildlife corridor and tourism safety platform"
+    />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon.svg" />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+      crossorigin="anonymous"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta name="apple-mobile-web-app-title" content="WildGuard" />
+    <link rel="stylesheet" href="/styles.css" />
+    <title>WildGuard Access</title>
+    <style>
+  /* Force the map container to have real dimensions */
+  .wg-map { 
+    height: 500px !important; 
+    width: 100% !important; 
+    min-height: 500px;
+    position: relative; 
+    z-index: 1;
+    border-radius: 10px; 
+    border: 1px solid #e3e8e3;
+    background: #f8f9fa;
+  }
+
+  /* Fix for Leaflet overlapping other components */
+  .leaflet-container {
+    font-family: inherit;
+  }
+
+  .wg-pin-verified  { background:#c0392b; }
+  .wg-pin-pending   { background:#bf7541; }
+  .wg-pin-resolved  { background:#8c9990; }
+  .wg-pin-you {
+    background:#1d6fd6; border:3px solid #fff;
+    box-shadow:0 0 0 3px rgba(29,111,214,.35);
+    border-radius:50%; width:18px; height:18px;
+  }
+  .wg-pin {
+    border-radius:50%; width:14px; height:14px;
+    border:2px solid #fff; box-shadow:0 1px 4px rgba(0,0,0,.35);
+  }
+  .leaflet-popup-content { font:13px/1.35 system-ui, sans-serif; }
+</style>
+  </head>
+  <body>
+    <noscript>
+      <div
+        style="
+          max-width: 560px;
+          margin: 40px auto;
+          padding: 20px;
+          font:
+            15px/1.6 system-ui,
+            sans-serif;
+          background: #fff;
+          border: 1px solid #e5eae5;
+          border-radius: 12px;
+        "
+      >
+        <h1 style="margin-top: 0; font-size: 20px">
+          WildGuard Access needs JavaScript
+        </h1>
+        <p>
+          This app relies on JavaScript for offline queues, maps, and responder
+          tools. Enable JavaScript and reload, or use the SMS / USSD channels
+          described in your lodge safety card.
+        </p>
+      </div>
+    </noscript>
+    <div id="app">
+      <div class="loading">
+        <span class="brandmark">W</span>
+        <p>Loading WildGuard Access…</p>
+      </div>
     </div>
-  </noscript>
-  <div id="app"><div class="loading"><span class="brandmark">W</span><p>Loading WildGuard Access…</p></div></div>
-  <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js" defer></script>
-</body>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+      crossorigin=""
+      defer
+    ></script>
+    <script src="/app.js" defer></script>
+  </body>
 </html>

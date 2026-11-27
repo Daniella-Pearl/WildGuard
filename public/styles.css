@@ -80,3 +80,31 @@ body.deaf-visual .badge.ESCALATED { font-weight: 800; letter-spacing: .6px; }
 .cal-cell[data-action="toggle-day"] { cursor: pointer; }
 .cal-cell[data-action="toggle-day"]:hover { background: #eef3ee; }
 .cal-cell.empty { visibility: hidden; }
+.wg-map { position: relative; overflow: hidden; isolation: isolate; height: 420px; width: 100%; border-radius: 10px; border: 1px solid #e3e8e3; z-index: 0; }
+/* Keep Leaflet's tile and marker panes contained if the CDN stylesheet is unavailable. */
+.wg-map .leaflet-pane,
+.wg-map .leaflet-tile,
+.wg-map .leaflet-tile-container,
+.wg-map .leaflet-marker-icon,
+.wg-map .leaflet-marker-shadow,
+.wg-map .leaflet-overlay-pane svg,
+.wg-map .leaflet-overlay-pane canvas,
+.wg-map .leaflet-image-layer,
+.wg-map .leaflet-layer { position: absolute; top: 0; left: 0; }
+.wg-map .leaflet-pane { z-index: 400; }
+.wg-map .leaflet-tile-pane { z-index: 200; }
+.wg-map .leaflet-overlay-pane { z-index: 400; }
+.wg-map .leaflet-marker-pane { z-index: 600; }
+.wg-map .leaflet-tooltip-pane { z-index: 650; }
+.wg-map .leaflet-popup-pane { z-index: 700; }
+.wg-map .leaflet-container img,
+.wg-map img.leaflet-tile { max-width: none !important; max-height: none !important; }
+.wg-map img.leaflet-tile { visibility: hidden; }
+.wg-map img.leaflet-tile-loaded { visibility: inherit; }
+.wg-legend-you { background: #1d6fd6 !important; }
+.wg-legend-verified { background: #c0392b !important; }
+.wg-legend-pending { background: #bf7541 !important; }
+.wg-legend-resolved { background: #8c9990 !important; }
+.leaflet-popup-content { font: 13px/1.35 system-ui, sans-serif; }
+.map-unavailable { min-height: 100%; display: grid; place-items: center; padding: 20px; color: #718079; text-align: center; }
+@media (max-width: 700px) { .wg-map { height: 300px; } }

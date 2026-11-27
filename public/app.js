@@ -310,40 +310,110 @@ function incidentRows(list, limit = 6) {
     .join("")}</div>`;
 }
 
+let _wgMap = null;
+let _wgMapElement = null;
+let _wgLayer = null;
+let _wgUserMarker = null;
+let _wgUserLocation = null;
+let _wgSavedView = null;
+let _wgLocationRequested = false;
+let _wgMapRenderToken = 0;
+
 function mapPreview(list) {
-  const items = (list || []).slice(0, 12);
-  const zoneCoords = (zoneName, parkName) => {
-    const z = (data().zones || []).find(
-      (z) => z.zone === zoneName && z.park === parkName,
-    );
-    return z ? { lat: z.lat, lng: z.lng, type: z.type } : null;
-  };
-  const LAT_MIN = -1.6,
-    LAT_MAX = 4.2,
-    LNG_MIN = 29.3,
-    LNG_MAX = 34.2;
-  const toPercent = (lat, lng) => ({
-    top: 100 - ((lat - LAT_MIN) / (LAT_MAX - LAT_MIN)) * 100,
-    left: ((lng - LNG_MIN) / (LNG_MAX - LNG_MIN)) * 100,
-  });
-  return `<div class="map-card" role="img" aria-label="Schematic Uganda-wide map showing reported incidents.">
-    <div class="map-label" style="top:6%;left:2%">UGANDA</div>
-    ${items
-      .map((i) => {
-        const c = zoneCoords(i.zone, i.park);
-        if (!c) return "";
-        const p = toPercent(c.lat, c.lng);
-        const color =
-          i.status === "VERIFIED"
-            ? "#66896f"
-            : i.status === "RESOLVED"
-              ? "#8c9990"
-              : "#bf7541";
-        return `<span class="pin" title="${esc(i.type)} · ${esc(i.zone)}, ${esc(i.park)}" style="left:${p.left}%;top:${p.top}%;background:${color}"><span>${i.type.includes("wildlife") || i.type.includes("Wildlife") ? "♧" : "!"}</span></span>`;
-      })
-      .join("")}
-  </div>
-  <div class="map-legend"><span class="legend-item"><i class="legend-dot"></i>Unverified</span><span class="legend-item"><i class="legend-dot green"></i>Verified</span><span class="legend-item"><i class="legend-dot gold"></i>Wildlife / other</span><span class="role-note">Schematic view · pins from real submitted records</span></div>`;
+  const items = (list || []).filter((i) => i.status !== "REJECTED");
+  const token = ++_wgMapRenderToken;
+  // Wait until the map card has been laid out before Leaflet measures it.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (token === _wgMapRenderToken) initOrUpdateLeaflet(items);
+  }));
+  return `<div id="wg-map" class="wg-map" role="img" aria-label="Interactive map of park safety incidents"></div>
+    <div class="map-legend">
+      <span class="legend-item"><i class="legend-dot wg-legend-you"></i>You are here</span>
+      <span class="legend-item"><i class="legend-dot wg-legend-verified"></i>Verified / escalated</span>
+      <span class="legend-item"><i class="legend-dot wg-legend-pending"></i>Pending</span>
+      <span class="legend-item"><i class="legend-dot wg-legend-resolved"></i>Resolved</span>
+    </div>`;
+}
+
+function initOrUpdateLeaflet(items) {
+  const el = document.getElementById("wg-map");
+  if (!el) return;
+  if (typeof L === "undefined") {
+    el.innerHTML = '<div class="map-unavailable">Interactive map tiles could not load. Check your connection and reload.</div>';
+    return;
+  }
+
+  if (_wgMap && _wgMapElement !== el) {
+    _wgSavedView = { center: _wgMap.getCenter(), zoom: _wgMap.getZoom() };
+    _wgMap.remove();
+    _wgMap = null;
+    _wgLayer = null;
+    _wgUserMarker = null;
+  }
+  if (!_wgMap) {
+    _wgMap = L.map(el, { zoomControl: true, scrollWheelZoom: true });
+    _wgMapElement = el;
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(_wgMap);
+    _wgLayer = L.layerGroup().addTo(_wgMap);
+    if (_wgSavedView) _wgMap.setView(_wgSavedView.center, _wgSavedView.zoom);
+    else _wgMap.setView([1.37, 32.29], 7);
+    if (_wgUserLocation) addUserMarker(_wgUserLocation);
+  }
+
+  _wgLayer.clearLayers();
+  const located = [];
+  for (const i of items) {
+    let lat = Number(i.lat), lng = Number(i.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || i.lat == null || i.lng == null || (lat === 0 && lng === 0)) {
+      const zone = (data().zones || []).find((z) => z.zone === i.zone && z.park === i.park);
+      lat = Number(zone?.lat);
+      lng = Number(zone?.lng);
+    }
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    located.push([lat, lng]);
+    const fillColor =
+      i.status === "VERIFIED" || i.status === "ESCALATED" ? "#c0392b" :
+      i.status === "RESOLVED" ? "#8c9990" : "#bf7541";
+    L.circleMarker([lat, lng], {
+      radius: 8, color: "#fff", weight: 2, fillColor, fillOpacity: 0.95,
+    }).bindPopup(
+      `<b>${esc(i.severity)} · ${esc(i.type)}</b><br>${esc(i.park || "")} — ${esc(i.zone || "")}<br><i>${esc(i.id)}</i> · ${esc(String(i.status || "").replaceAll("_", " "))}<br>${esc(i.description || "")}`,
+    ).addTo(_wgLayer);
+  }
+
+  if (!_wgSavedView && located.length) {
+    _wgMap.fitBounds(L.latLngBounds(located).pad(0.25), { maxZoom: 13 });
+    _wgSavedView = { center: _wgMap.getCenter(), zoom: _wgMap.getZoom() };
+  }
+  requestAnimationFrame(() => _wgMap?.invalidateSize());
+  if (!_wgLocationRequested) locateUserOnMap();
+}
+
+function locateUserOnMap() {
+  if (!navigator.geolocation) return;
+  _wgLocationRequested = true;
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      if (!_wgMap) return;
+      _wgUserLocation = [pos.coords.latitude, pos.coords.longitude];
+      addUserMarker(_wgUserLocation);
+      _wgMap.setView(_wgUserLocation, Math.max(_wgMap.getZoom(), 10));
+      _wgSavedView = { center: _wgMap.getCenter(), zoom: _wgMap.getZoom() };
+    },
+    () => {},
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 },
+  );
+}
+
+function addUserMarker(point) {
+  if (!_wgMap) return;
+  if (_wgUserMarker) _wgUserMarker.remove();
+  _wgUserMarker = L.circleMarker(point, {
+    radius: 9, color: "#fff", weight: 3, fillColor: "#1d6fd6", fillOpacity: 1,
+  }).addTo(_wgMap).bindPopup("You are here");
 }
 
 function dashboard() {
@@ -438,7 +508,7 @@ function dashboard() {
           ["Verified incidents", verified, "Confirmed by responders", "✓"],
           ["Open SOS requests", openSOS, "Tracked response workflow", "✚"],
         ];
-  return `${lead}${!state.online ? offlineBanner() : ""}${stats(kpis)}<div class="grid-main"><article class="card"><div class="card-head"><div><div class="card-title">Recent incident reports</div><div class="card-sub">Unverified reports remain clearly marked until a responder verifies them.</div></div><button class="link-btn" data-page="Incidents">View all →</button></div>${incidentRows(all)}</article><article class="card"><div class="card-head"><div><div class="card-title">Park safety map</div><div class="card-sub">Cached schematic · not live GPS or a live map</div></div><button class="link-btn" data-page="Safety map">Open →</button></div>${mapPreview(all)}</article></div><div class="grid-main"><article class="card"><div class="card-head"><div><div class="card-title">Reporting activity</div><div class="card-sub">Illustrative monthly volume from demo records</div></div><span class="badge">DEMO</span></div>${chart()}</article><article class="card"><div class="card-head"><div><div class="card-title">Recent activity</div><div class="card-sub">Shared incident and response events</div></div></div>${feed()}</article></div>`;
+  return `${lead}${!state.online ? offlineBanner() : ""}${stats(kpis)}<div class="grid-main"><article class="card"><div class="card-head"><div><div class="card-title">Recent incident reports</div><div class="card-sub">Unverified reports remain clearly marked until a responder verifies them.</div></div><button class="link-btn" data-page="Incidents">View all →</button></div>${incidentRows(all)}</article><article class="card"><div class="card-head"><div><div class="card-title">Park safety map</div><div class="card-sub">Interactive map with incident locations</div></div><button class="link-btn" data-page="Safety map">Open →</button></div>${mapPreview(all)}</article></div><div class="grid-main"><article class="card"><div class="card-head"><div><div class="card-title">Reporting activity</div><div class="card-sub">Illustrative monthly volume from demo records</div></div><span class="badge">DEMO</span></div>${chart()}</article><article class="card"><div class="card-head"><div><div class="card-title">Recent activity</div><div class="card-sub">Shared incident and response events</div></div></div>${feed()}</article></div>`;
 }
 function chart() {
   const days = ["S", "M", "T", "W", "T", "F", "S"],
@@ -527,8 +597,8 @@ function mapPage() {
     shown = shown.filter((i) => i.status === state.mapStatus);
   }
 
-  return `${pageHead("Safety map", "Schematic park view. Interactive map with pins and your location arrives in the next update.")}
-    <div class="offline-banner"><strong>${state.online ? "Synchronized records" : "Cached / offline"}.</strong> Guests see every park; staff see only their assigned park. An interactive map (incident pins + your location) is coming in the next release.</div>
+  return `${pageHead("Safety map", "Interactive park map with incident locations and optional current location.")}
+    <div class="offline-banner"><strong>${state.online ? "Synchronized records" : "Cached / offline"}.</strong> Guests see every park; staff see only their assigned park. Base map tiles require an internet connection.</div>
     <article class="card">${mapPreview(shown)}
       <div class="toolbar" style="margin-top:15px">${parkOrZoneSelect}<select class="field filter" id="mapStatus"><option value="ALL">All statuses</option>${["PENDING_VERIFICATION", "VERIFIED", "ESCALATED", "RESOLVED"].map((s) => `<option value="${s}" ${s === state.mapStatus ? "selected" : ""}>${s.replaceAll("_", " ")}</option>`).join("")}</select></div>
     </article>
