@@ -696,9 +696,11 @@ const api = async (req, res, url) => {
     }
     audit(`Incident ${action}`, p.actor || "Unknown", id);
     persist();
-    if (["VERIFIED", "ESCALATED"].includes(to))
-      await notify(i, i.severity === "CRITICAL" || action === "escalate");
-    return send(res, 200, { incident: i });
+    if (["VERIFIED", "ESCALATED"].includes(to)) {
+      void notify(i, i.severity === "CRITICAL" || action === "escalate")
+        .catch((error) => console.error(`Incident ${action} saved, but dispatch setup failed:`, error));
+    }
+    return send(res, 200, { incident: i, notificationQueued: ["VERIFIED", "ESCALATED"].includes(to) });
   }
   if (req.method === "POST" && url.pathname === "/api/sos") {
     if (requireLiveControl(req, res)) return;

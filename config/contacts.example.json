@@ -10,5 +10,14 @@
     "phone": "+256700000000",
     "zone": "Zone B",
     "role": "security"
+  },
+  [
+  {
+    "name": "Demo Ranger",
+    "role": "ranger",
+    "phone": "+256709165050",
+    "zone": "Mweya",
+    "park": "Bwindi Impenetrable National Park"
   }
+]
 ]

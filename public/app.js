@@ -1604,21 +1604,18 @@ async function act(kind, id) {
       return;
     }
     try {
-      let notes = "";
-      if (kind === "verify") {
-        notes = prompt("Verification notes (optional):", "") ?? null;
-        if (notes === null) return;
-      }
       if (kind === "ack") {
         toast("Alert acknowledged in this demo view.");
         return;
       }
-      await q(`/api/incidents/${encodeURIComponent(id)}/${kind}`, {
+      const result = await q(`/api/incidents/${encodeURIComponent(id)}/${kind}`, {
         method: "POST",
-        body: JSON.stringify({ actor: roleNames[state.role], notes }),
+        body: JSON.stringify({ actor: roleNames[state.role] }),
         headers: liveActionHeaders(),
       });
-      toast(`Incident ${kind} action recorded.`);
+      toast(result.notificationWarning || (result.notificationQueued
+        ? `Incident ${kind} action recorded; alerts are dispatching.`
+        : `Incident ${kind} action recorded.`));
       await refresh();
     } catch (e) {
       sayErr(e);
