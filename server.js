@@ -42,7 +42,14 @@ function loadJSON(file, fallback) {
     return fallback;
   }
 }
-const loadZonesFromConfig = () => loadJSON("config/zones.json", []);
+const loadZonesFromConfig = () => {
+  const configured = loadJSON("config/zones.json", null);
+  // An explicitly empty zones.json is respected; otherwise fall back to the
+  // bundled example so the map and report forms work after a fresh clone.
+  return Array.isArray(configured)
+    ? configured
+    : loadJSON("config/zones.example.json", []);
+};
 const loadContactsFromConfig = () => loadJSON("config/contacts.json", []);
 const loadGuestsFromConfig = () => loadJSON("config/guests.json", []);
 
@@ -898,6 +905,27 @@ async function handleSmsCore({ from, text }) {
   persist();
   return reply;
 }
+// Lightweight abuse guard for reports submitted without an account. In-memory
+// only: this demo runs a single server process and restarts clear the window.
+const PUBLIC_REPORT_WINDOW_MS = 10 * 60 * 1000;
+const PUBLIC_REPORT_LIMIT = 5;
+const publicReportHits = new Map();
+function publicReportAccepted(phone, req) {
+  const key = `${phone}|${req.socket?.remoteAddress || "unknown"}`;
+  const now = Date.now();
+  if (publicReportHits.size > 1000) {
+    for (const [hitKey, times] of publicReportHits)
+      if (!times.length || now - times.at(-1) > PUBLIC_REPORT_WINDOW_MS)
+        publicReportHits.delete(hitKey);
+  }
+  const times = (publicReportHits.get(key) || []).filter(
+    (at) => now - at < PUBLIC_REPORT_WINDOW_MS,
+  );
+  if (times.length >= PUBLIC_REPORT_LIMIT) return false;
+  times.push(now);
+  publicReportHits.set(key, times);
+  return true;
+}
 const api = async (req, res, url) => {
   if (req.method === "OPTIONS") return send(res, 204, {});
   if (req.method === "GET" && url.pathname === "/api/health")
@@ -908,7 +936,35 @@ const api = async (req, res, url) => {
       at: iso(),
     });
   if (req.method === "GET" && url.pathname === "/api/auth/options")
-    return send(res, 200, { parks: configuredParks() });
+    return send(res, 200, { parks: configuredParks(), zones: db.zones });
+  // Public reporting: no account required, but a phone is mandatory so the
+  // reporter can receive airtime automatically when a responder verifies.
+  if (req.method === "POST" && url.pathname === "/api/public/incidents") {
+    const p = await body(req);
+    const reporter = String(p.reporter || "").trim();
+    const phone = normalizeGuestPhone(p.reporterPhone || p.phone || "");
+    if (!reporter || !phone)
+      return send(res, 400, {
+        error: "Enter your name and a valid phone number so we can send your airtime reward.",
+      });
+    if (!publicReportAccepted(phone, req))
+      return send(res, 429, {
+        error: "Too many reports from this number. Please wait a few minutes or use the USSD/SMS channel.",
+      });
+    try {
+      const incident = createIncident(
+        { ...p, reporter, reporterPhone: phone, guestId: null },
+        "PWA_PUBLIC",
+      );
+      return send(res, 201, {
+        incident,
+        receipt: "RECEIVED_BY_SERVER",
+        message: "Report received. A responder will review it; no account is needed.",
+      });
+    } catch (e) {
+      return send(res, 400, { error: e.message });
+    }
+  }
   if (req.method === "POST" && url.pathname === "/api/auth/register") {
     const p = await body(req);
     const name = String(p.name || "").trim().slice(0, 100);

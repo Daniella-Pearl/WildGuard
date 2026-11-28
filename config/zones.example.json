@@ -1,0 +1,93 @@
+[
+  {
+    "park": "Queen Elizabeth National Park",
+    "zone": "Mweya",
+    "type": "sector",
+    "lat": -0.1906,
+    "lng": 29.9342
+  },
+  {
+    "park": "Queen Elizabeth National Park",
+    "zone": "Mweya Safari Lodge",
+    "type": "lodge",
+    "lat": -0.1906,
+    "lng": 29.9342
+  },
+  {
+    "park": "Queen Elizabeth National Park",
+    "zone": "Ishasha",
+    "type": "sector",
+    "lat": -0.1167,
+    "lng": 30.0167
+  },
+  {
+    "park": "Queen Elizabeth National Park",
+    "zone": "Kasenyi",
+    "type": "sector",
+    "lat": -0.1833,
+    "lng": 29.9
+  },
+  {
+    "park": "Queen Elizabeth National Park",
+    "zone": "Kyambura",
+    "type": "sector",
+    "lat": -0.1667,
+    "lng": 29.8667
+  },
+  {
+    "park": "Murchison Falls National Park",
+    "zone": "Paraa",
+    "type": "sector",
+    "lat": 2.2833,
+    "lng": 31.6833
+  },
+  {
+    "park": "Murchison Falls National Park",
+    "zone": "Bugungu",
+    "type": "sector",
+    "lat": 2.15,
+    "lng": 31.4667
+  },
+  {
+    "park": "Murchison Falls National Park",
+    "zone": "Pakwach Gate",
+    "type": "gate",
+    "lat": 2.4667,
+    "lng": 31.4
+  },
+  {
+    "park": "Murchison Falls National Park",
+    "zone": "Chobe",
+    "type": "lodge",
+    "lat": 2.2,
+    "lng": 31.4667
+  },
+  {
+    "park": "Bwindi Impenetrable National Park",
+    "zone": "Buhoma",
+    "type": "sector",
+    "lat": -1.0167,
+    "lng": 29.6167
+  },
+  {
+    "park": "Bwindi Impenetrable National Park",
+    "zone": "Ruhija",
+    "type": "sector",
+    "lat": -1.0333,
+    "lng": 29.7167
+  },
+  {
+    "park": "Bwindi Impenetrable National Park",
+    "zone": "Rushaga",
+    "type": "sector",
+    "lat": -1.15,
+    "lng": 29.7
+  },
+  {
+    "park": "Bwindi Impenetrable National Park",
+    "zone": "Nkuringo",
+    "type": "sector",
+    "lat": -1.2,
+    "lng": 29.6833
+  }
+]

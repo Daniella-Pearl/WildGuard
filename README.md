@@ -21,11 +21,15 @@ git clone <your-repo> wildguard-access
 cd wildguard-access
 npm install
 cp .env.example .env          # edit if you need AT integration
-cp config/zones.example.json config/zones.json        # optional
+cp config/zones.example.json config/zones.json        # optional; example is used if absent
 cp config/contacts.example.json config/contacts.json  # optional
 npm start                     # http://localhost:3000
 
 ---
+
+## Reporting without an account
+
+Community members can submit a report from the landing page with **Report incident** — no sign-in needed. A name and phone number are required; the phone is stored on the report so the airtime reward can be sent automatically when a responder verifies it. To limit casual abuse, each phone number may submit at most five public reports per ten minutes. Staff accounts still use the full workspace, and USSD/SMS remain available on basic phones.
 
 ## Airtime rewards
 

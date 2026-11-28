@@ -312,11 +312,11 @@ function layout() {
     ? `${esc(state.park)}`
     : `${esc(state.park || "All parks")}`;
   $("#app").innerHTML =
-    `<div class="shell"><aside class="sidebar"><a class="brand" href="#" data-action="home" aria-label="Return to WildGuard home"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></a><div class="nav-label">Workspace</div><nav class="nav">${nav.map((n) => `<button data-page="${n}" class="${n === state.page ? "active" : ""}" aria-label="${n}"><span class="ico">${icon[n] || "•"}</span>${n}</button>`).join("")}</nav><div class="side-bottom"><div class="nav-label">Context</div><div class="demo-tag">● ${esc(parkLabel)}<br>Role: ${esc(roleNames[state.role])}<br>AT mode: ${esc(String(data().mode || "simulator").toUpperCase())}</div></div></aside><main class="main"><header class="topbar"><div class="crumb">WildGuard <span style="color:#b0b9b2">/</span> ${esc(state.page)} <span style="color:#b0b9b2">/</span> ${esc(state.park)}</div><div class="top-actions"><span class="online"><i class="dot ${state.online ? "" : "off"}"></i>${state.online ? "Connected" : "Offline"}</span><button class="link-btn" data-action="switch-park">Change park</button><button class="link-btn" data-action="switch-role">Sign out</button><span class="avatar" aria-hidden="true">${roleNames[state.role].slice(0, 1)}</span></div></header><section id="content" class="content"></section></main></div><div id="modal-root"></div>`;
+    `<div class="shell"><aside class="sidebar"><a class="brand" href="#" data-action="home" aria-label="Return to WildGuard home"><span class="brandmark">W</span><span><span class="brand-name">WildGuard Access</span><div class="brand-sub">SAFETY · COMMUNITY · WILDLIFE</div></span></a><div class="nav-label">Workspace</div><nav class="nav">${nav.map((n) => `<button data-page="${n}" class="${n === state.page ? "active" : ""}" aria-label="${n}"><span class="ico">${icon[n] || "•"}</span>${n}</button>`).join("")}</nav><div class="side-bottom"><div class="nav-label">Context</div><div class="demo-tag">● ${esc(parkLabel)}<br>Role: ${esc(roleNames[state.role])}<br>AT mode: ${esc(String(data().mode || "simulator").toUpperCase())}</div></div></aside><main class="main"><header class="topbar"><div class="crumb">WildGuard <span style="color:#b0b9b2">/</span> ${esc(state.page)} <span style="color:#b0b9b2">/</span> ${esc(state.park)}</div><div class="top-actions"><span class="online"><i class="dot ${state.online ? "" : "off"}"></i>${state.online ? "Connected" : "Offline"}</span><button class="link-btn" data-action="switch-park">Change park</button><button class="link-btn" data-action="switch-role">Sign out</button><span class="avatar" aria-hidden="true">${roleNames[state.role].slice(0, 1)}</span></div></header><section id="content" class="content"></section></main></div>`;
 }
 
 function homeScreen() {
-  return `<main class="home-screen"><header class="home-header"><a class="home-brand" href="#"><span class="brandmark">W</span><span><strong>WildGuard</strong><small>ACCESS</small></span></a><div class="home-header-right"><span class="home-header-label"><i></i> SAFER JOURNEYS, TOGETHER</span><button class="btn btn-light" id="home-signin">Sign in <span aria-hidden="true">&rarr;</span></button></div></header><section class="home-hero"><div class="home-copy"><span class="home-kicker">SAFETY &middot; COMMUNITY &middot; WILDLIFE</span><h1>Explore wild places.<br><em>Stay connected.</em></h1><p>One community-powered space for wildlife safety, visitor check-ins, and rapid incident reporting across protected areas.</p><div class="home-actions"><button class="btn btn-home-cta" id="home-get-started">Get started <span aria-hidden="true">&rarr;</span></button><span class="home-action-note">A safer visit starts with connection.</span></div><div class="home-note"><span class="home-note-dot"></span>Built for visitors, guides, lodge teams, and rangers</div></div><aside class="home-info-card" aria-label="WildGuard safety tools"><div class="home-info-top"><span class="home-info-icon">&#10022;</span><span class="home-live"><i></i> COMMUNITY READY</span></div><h2>Look out for one another.</h2><p>Simple tools help people share what is happening across the places we all care for.</p><div class="home-tools"><div><span class="home-tool-icon">&#8982;</span><span><b>Know your surroundings</b><small>See local wildlife activity</small></span></div><div><span class="home-tool-icon">&#8599;</span><span><b>Share a safety update</b><small>Help nearby teams respond</small></span></div><div><span class="home-tool-icon">&#9825;</span><span><b>Check in with your team</b><small>Stay connected on the move</small></span></div></div><div class="home-card-foot"><span>WILD PLACES &middot; SHARED CARE</span><span>&#10022;</span></div></aside></section><footer class="home-footer"><span>WILDGUARD ACCESS</span><span>Community-powered park safety</span></footer></main>`;
+  return `<main class="home-screen"><header class="home-header"><a class="home-brand" href="#"><span class="brandmark">W</span><span><strong>WildGuard</strong><small>ACCESS</small></span></a><div class="home-header-right"><span class="home-header-label"><i></i> SAFER JOURNEYS, TOGETHER</span><button class="btn btn-light" id="home-report">Report incident</button><button class="btn btn-light" id="home-signin">Sign in <span aria-hidden="true">&rarr;</span></button></div></header><section class="home-hero"><div class="home-copy"><span class="home-kicker">SAFETY &middot; COMMUNITY &middot; WILDLIFE</span><h1>Explore wild places.<br><em>Stay connected.</em></h1><p>One community-powered space for wildlife safety, visitor check-ins, and rapid incident reporting across protected areas.</p><div class="home-actions"><button class="btn btn-home-cta" id="home-get-started">Get started <span aria-hidden="true">&rarr;</span></button><span class="home-action-note">A safer visit starts with connection.</span></div><div class="home-note"><span class="home-note-dot"></span>Built for visitors, guides, lodge teams, and rangers</div></div><aside class="home-info-card" aria-label="WildGuard safety tools"><div class="home-info-top"><span class="home-info-icon">&#10022;</span><span class="home-live"><i></i> COMMUNITY READY</span></div><h2>Look out for one another.</h2><p>Simple tools help people share what is happening across the places we all care for.</p><div class="home-tools"><div><span class="home-tool-icon">&#8982;</span><span><b>Know your surroundings</b><small>See local wildlife activity</small></span></div><div><span class="home-tool-icon">&#8599;</span><span><b>Share a safety update</b><small>Help nearby teams respond</small></span></div><div><span class="home-tool-icon">&#9825;</span><span><b>Check in with your team</b><small>Stay connected on the move</small></span></div></div><div class="home-card-foot"><span>WILD PLACES &middot; SHARED CARE</span><span>&#10022;</span></div></aside></section><footer class="home-footer"><span>WILDGUARD ACCESS</span><span>Community-powered park safety</span></footer></main>`;
 }
 
 function wireHome() {
@@ -326,6 +326,7 @@ function wireHome() {
   };
   $("#home-signin")?.addEventListener("click", openSignIn);
   $("#home-get-started")?.addEventListener("click", openSignIn);
+  $("#home-report")?.addEventListener("click", () => reportModal());
 }
 
 function loginScreen() {
@@ -1409,6 +1410,7 @@ function parkSelectHTML(name, selected = "") {
   return `<select class="field" name="${name}">${parks.map((p) => `<option ${p === selected ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>`;
 }
 function reportModal() {
+  const isPublic = !state.user;
   const zones = data().zones || [],
     parks = [...new Set(zones.map((z) => z.park).filter(Boolean))],
     park = state.park || parks[0] || "",
@@ -1420,7 +1422,7 @@ function reportModal() {
     .join("");
   modal(
     "Report a safety incident",
-    `${noZones ? '<div class="offline-banner"><strong>No zones configured.</strong> Ask the administrator to set up <code>config/zones.json</code>.</div>' : ""}<form id="report-form"><div class="form-grid"><div class="form-group"><label>Report type *</label><select name="type" class="field" required><option>Dangerous wildlife encounter</option><option>Wildlife near lodge</option><option>Wildlife near settlement</option><option>Dangerous road crossing</option><option>Trail obstruction</option><option>Flooding</option><option>Damaged infrastructure</option><option>Environmental hazard</option><option>General emergency</option><option>Wildlife sighting</option></select></div><div class="form-group"><label>Severity</label><select name="severity" class="field"><option>MEDIUM</option><option>LOW</option><option>HIGH</option><option>CRITICAL</option></select></div><div class="form-group"><label>Park *</label>${parkSelectHTML("park", park).replace("<select ", '<select id="park-select" ')}</div><div class="form-group"><label>Zone *</label><select name="zone" id="zone-select" class="field" required ${noZones ? "disabled" : ""}>${zoneOptions || '<option value="">No zones</option>'}</select></div><div class="form-group"><label>Wildlife species, if known</label><input name="species" class="field" placeholder="e.g. elephant"></div><div class="form-group"><label>Reporter display name</label><input name="reporter" class="field"></div><div class="form-group"><label>Your phone for airtime reward</label><input name="reporterPhone" class="field" placeholder="+2567XXXXXXXX" value="${esc(state.user?.phone || myGuest?.contact || "")}"><span class="helper">Anyone who reports receives airtime when a responder verifies it. Leave blank to use your account phone.</span></div><div class="form-group full"><label>Description *</label><textarea name="description" class="field" required maxlength="1000" placeholder="What did you observe? Share practical details without approaching wildlife."></textarea><span class="helper">Do not approach animals or enter restricted areas to collect evidence.</span></div><div class="form-group full"><label>Location permission</label><button type="button" class="btn btn-outline btn-small" id="gps-btn">⌖ Use my location</button><span class="helper" id="gps-note">Optional. Uses device GPS only after you grant permission.</span><input type="hidden" name="lat"><input type="hidden" name="lng"></div></div><div class="form-actions"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary" type="submit" ${noZones ? "disabled" : ""}>Save report</button></div></form>`,
+    `${isPublic ? '<div class="offline-banner"><strong>No account needed.</strong> Add your name and phone so a responder can verify the report and send your airtime reward.</div>' : ""}${noZones ? '<div class="offline-banner"><strong>No zones configured.</strong> Ask the administrator to set up <code>config/zones.json</code>.</div>' : ""}<form id="report-form"><div class="form-grid"><div class="form-group"><label>Report type *</label><select name="type" class="field" required><option>Dangerous wildlife encounter</option><option>Wildlife near lodge</option><option>Wildlife near settlement</option><option>Dangerous road crossing</option><option>Trail obstruction</option><option>Flooding</option><option>Damaged infrastructure</option><option>Environmental hazard</option><option>General emergency</option><option>Wildlife sighting</option></select></div><div class="form-group"><label>Severity</label><select name="severity" class="field"><option>MEDIUM</option><option>LOW</option><option>HIGH</option><option>CRITICAL</option></select></div><div class="form-group"><label>Park *</label>${parkSelectHTML("park", park).replace("<select ", '<select id="park-select" ')}</div><div class="form-group"><label>Zone *</label><select name="zone" id="zone-select" class="field" required ${noZones ? "disabled" : ""}>${zoneOptions || '<option value="">No zones</option>'}</select></div><div class="form-group"><label>Wildlife species, if known</label><input name="species" class="field" placeholder="e.g. elephant"></div><div class="form-group"><label>${isPublic ? "Your name *" : "Reporter display name"}</label><input name="reporter" class="field" ${isPublic ? "required" : ""}></div><div class="form-group"><label>Your phone for airtime reward${isPublic ? " *" : ""}</label><input name="reporterPhone" class="field" type="tel" placeholder="+2567XXXXXXXX" value="${esc(state.user?.phone || myGuest?.contact || "")}" ${isPublic ? "required" : ""}><span class="helper">${isPublic ? "Required so we can send airtime when a responder verifies your report." : "Anyone who reports receives airtime when a responder verifies it. Leave blank to use your account phone."}</span></div><div class="form-group full"><label>Description *</label><textarea name="description" class="field" required maxlength="1000" placeholder="What did you observe? Share practical details without approaching wildlife."></textarea><span class="helper">Do not approach animals or enter restricted areas to collect evidence.</span></div><div class="form-group full"><label>Location permission</label><button type="button" class="btn btn-outline btn-small" id="gps-btn">⌖ Use my location</button><span class="helper" id="gps-note">Optional. Uses device GPS only after you grant permission.</span><input type="hidden" name="lat"><input type="hidden" name="lng"></div></div><div class="form-actions"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary" type="submit" ${noZones ? "disabled" : ""}>Save report</button></div></form>`,
   );
   $("#park-select").onchange = () => {
     $("#zone-select").innerHTML =
@@ -1455,26 +1457,36 @@ function reportModal() {
     p.lat = p.lat ? +p.lat : null;
     p.lng = p.lng ? +p.lng : null;
     p.clientId = uuid();
-    p.guestId = state.guestId || null;
-    p.channel = "PWA";
+    p.guestId = isPublic ? null : state.guestId || null;
+    p.channel = isPublic ? "PWA_PUBLIC" : "PWA";
     const b = e.target.querySelector("[type=submit]");
     b.disabled = true;
     b.textContent = state.online ? "Submitting…" : "Saving offline…";
     try {
       if (!navigator.onLine) throw new TypeError("offline");
-      const d = await q("/api/incidents", {
+      const d = await q(isPublic ? "/api/public/incidents" : "/api/incidents", {
         method: "POST",
         body: JSON.stringify(p),
       });
       closeModal();
-      toast(`Report received by server · ${d.incident.id}`);
-      await refresh();
+      toast(
+        isPublic
+          ? `Report received · ${d.incident.id}. A responder will review it.`
+          : `Report received by server · ${d.incident.id}`,
+      );
+      if (!isPublic) await refresh();
     } catch (err) {
       if (!navigator.onLine || err instanceof TypeError) {
-        await queueItem({ kind: "incident", payload: p });
-        closeModal();
-        toast(`Saved locally as PENDING_SYNC · ${p.clientId.slice(0, 8)}`);
-        render();
+        if (isPublic) {
+          b.disabled = false;
+          b.textContent = "Submit report";
+          toast("No connection. Reconnect to submit, or use USSD/SMS to report.");
+        } else {
+          await queueItem({ kind: "incident", payload: p });
+          closeModal();
+          toast(`Saved locally as PENDING_SYNC · ${p.clientId.slice(0, 8)}`);
+          render();
+        }
       } else {
         b.disabled = false;
         b.textContent = "Save report";
@@ -2053,7 +2065,11 @@ async function init() {
   }
   try {
     const options = await q("/api/auth/options");
-    state.data = { ...(state.data || {}), parks: options.parks || [] };
+    state.data = {
+      ...(state.data || {}),
+      parks: options.parks || [],
+      zones: options.zones || [],
+    };
   } catch {}
   if (state.user) await refresh();
   else render();
