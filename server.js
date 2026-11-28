@@ -108,7 +108,14 @@ function audit(action, actor = "Demo user", target = "system") {
 }
 const accountRoles = new Set(["admin", "ranger", "lodge", "security", "guide", "reporter", "guest"]);
 function publicUser(user) {
-  return { id: user.id, name: user.name, email: user.email, role: user.role, park: user.park };
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    park: user.park,
+    phone: user.phone || "",
+  };
 }
 function cookieValue(req, name) {
   const cookies = String(req.headers.cookie || "").split(";");
@@ -248,10 +255,23 @@ function configuredAirtimeAmount() {
     : DEFAULT_AIRTIME_REWARD_UGX;
 }
 function reporterPhoneFor(incident) {
+  // 1. A phone captured on the report itself (typed in the PWA or supplied by
+  //    the USSD/SMS sender) is always authoritative.
   const supplied = normalizeGuestPhone(
     incident.reporterPhone || incident.phoneNumber || "",
   );
   if (supplied) return supplied;
+  // 2. Any signed-in reporter — community member, guide, staff or guest —
+  //    can be rewarded through the phone stored on their account.
+  if (incident.reporterUserId) {
+    const reporterAccount = db.users.find(
+      (user) => user.id === incident.reporterUserId,
+    );
+    const accountPhone = normalizeGuestPhone(reporterAccount?.phone || "");
+    if (accountPhone) return accountPhone;
+  }
+  // 3. Last resort: an older report may only name a registered guest by
+  //    name or room, with no phone captured on the report or account.
   const reporter = String(incident.reporter || "")
     .trim()
     .toLocaleLowerCase();
@@ -302,7 +322,7 @@ async function rewardVerifiedIncident(incident, actor = "System", existing = nul
   };
   if (!reward.phone)
     return finish("SKIPPED_NO_PHONE", {
-      error: "No phone number on the report and no matching guest contact.",
+      error: "No phone number on the report, the reporter's account, or a matching guest contact.",
     });
   if (AT_MODE === "simulator")
     return finish("SIMULATED", {
@@ -624,7 +644,7 @@ async function sendGuestCatchupAlerts(guest) {
     persist();
   }
 }
-function createIncident(p, channel = "PWA") {
+function createIncident(p, channel = "PWA", reporterAccount = null) {
   if (!p.type || !p.description)
     throw new Error("Type and description are required.");
   const z = db.zones.find((x) => x.zone === p.zone && x.park === p.park);
@@ -643,8 +663,12 @@ function createIncident(p, channel = "PWA") {
     description: String(p.description).slice(0, 1000),
     lat: hasLat ? Number(p.lat) : (z?.lat ?? null),
     lng: hasLng ? Number(p.lng) : (z?.lng ?? null),
-    reporter: String(p.reporter || "Anonymous"),
-    reporterPhone: normalizeGuestPhone(p.reporterPhone || p.phone || "") || null,
+    reporter: String(p.reporter || reporterAccount?.name || "Anonymous"),
+    reporterPhone:
+      normalizeGuestPhone(
+        p.reporterPhone || p.phone || reporterAccount?.phone || "",
+      ) || null,
+    reporterUserId: reporterAccount?.id || null,
     guestId: p.guestId || null,
     channel,
     createdAt: iso(),
@@ -892,15 +916,19 @@ const api = async (req, res, url) => {
     const password = String(p.password || "");
     const role = String(p.role || "reporter");
     const park = String(p.park || "").trim();
+    const rawPhone = String(p.phone || p.contact || "").trim();
+    const phone = normalizeGuestPhone(rawPhone);
     if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8)
       return send(res, 400, { error: "Enter your name, a valid email, and a password with at least 8 characters." });
+    if (rawPhone && !phone)
+      return send(res, 400, { error: "Enter a valid phone number, for example +2567XXXXXXXX." });
     if (!accountRoles.has(role)) return send(res, 400, { error: "Choose a valid account type." });
     if (!configuredParks().includes(park)) return send(res, 400, { error: "Choose a park configured for WildGuard." });
     if (db.users.some((user) => user.email === email))
       return send(res, 409, { error: "An account with that email already exists. Sign in instead." });
     const salt = crypto.randomBytes(16).toString("hex");
     const passwordHash = crypto.scryptSync(password, salt, 64).toString("hex");
-    const user = { id: crypto.randomUUID(), name, email, role, park, passwordSalt: salt, passwordHash, createdAt: iso() };
+    const user = { id: crypto.randomUUID(), name, email, role, park, phone, passwordSalt: salt, passwordHash, createdAt: iso() };
     db.users.push(user);
     audit("Account created", name, user.id);
     return issueSession(user, req, res);
@@ -956,7 +984,7 @@ const api = async (req, res, url) => {
     const p = await body(req);
     try {
       return send(res, 201, {
-        incident: createIncident(p, p.channel || "PWA"),
+        incident: createIncident(p, p.channel || "PWA", accountForRequest(req)),
       });
     } catch (e) {
       return send(res, 400, { error: e.message });
@@ -1320,7 +1348,7 @@ const api = async (req, res, url) => {
     return send(res, 200, db.incidents);
   if (req.method === "POST" && url.pathname === "/api/incidents") {
     const p = await body(req);
-    const i = createIncident(p, p.channel || "PWA");
+    const i = createIncident(p, p.channel || "PWA", accountForRequest(req));
     return send(res, 201, { incident: i, receipt: "RECEIVED_BY_SERVER" });
   }
   const match = url.pathname.match(

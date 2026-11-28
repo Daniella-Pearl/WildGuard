@@ -27,7 +27,7 @@ const roleNames = {
   lodge: "Lodge manager",
   security: "Lodge security",
   guide: "Tour guide / driver",
-  reporter: "Community scout",
+  reporter: "Community member / reporter",
   guest: "Tourist / guest",
 };
 const icon = {
@@ -335,7 +335,7 @@ function loginScreen() {
     <div class="auth-tabs"><button class="auth-tab ${register ? "" : "active"}" data-auth-mode="signin">Sign in</button><button class="auth-tab ${register ? "active" : ""}" data-auth-mode="register">Create account</button></div>
     <h1 style="font:700 22px Manrope;margin:0 0 6px">${register ? "Create your account" : "Welcome back"}</h1>
     <p class="subtitle" style="margin:0 0 20px">${register ? "Join WildGuard with your name, email, and a password." : "Sign in with the email and password for your account."}</p>
-    <form id="auth-form">${register ? `<div class="form-group"><label for="auth-name">Full name</label><input id="auth-name" class="field" name="name" autocomplete="name" maxlength="100" required></div>` : ""}
+    <form id="auth-form">${register ? `<div class="form-group"><label for="auth-name">Full name</label><input id="auth-name" class="field" name="name" autocomplete="name" maxlength="100" required></div><div class="form-group" style="margin-top:12px"><label for="auth-phone">Phone for airtime rewards</label><input id="auth-phone" class="field" name="phone" type="tel" autocomplete="tel" placeholder="+2567XXXXXXXX"><span class="helper">Used to send your airtime if you report an incident and it is verified.</span></div>` : ""}
     <div class="form-group" style="margin-top:${register ? 12 : 0}px"><label for="auth-email">Email</label><input id="auth-email" class="field" name="email" type="email" autocomplete="email" required></div>
     <div class="form-group" style="margin-top:12px"><label for="auth-password">Password</label><input id="auth-password" class="field" name="password" type="password" minlength="8" autocomplete="${register ? "new-password" : "current-password"}" required>${register ? '<span class="helper">Use at least 8 characters.</span>' : ""}</div>
     ${register ? `<div class="form-group" style="margin-top:12px"><label for="auth-role">Account type</label><select id="auth-role" class="field">${Object.entries(roleNames).map(([key, value]) => `<option value="${key}" ${key === "reporter" ? "selected" : ""}>${esc(value)}</option>`).join("")}</select></div><div class="form-group" style="margin-top:12px"><label for="auth-park">Park</label><select id="auth-park" class="field" required>${parks.map((park) => `<option value="${esc(park)}">${esc(park)}</option>`).join("")}</select></div>` : ""}
@@ -363,6 +363,7 @@ function wireLogin() {
         name: String(form.get("name") || "").trim(),
         role: $("#auth-role").value,
         park: $("#auth-park").value,
+        phone: String(form.get("phone") || "").trim(),
       } : {}),
     };
     try {
@@ -775,7 +776,11 @@ function dashboard() {
       ? [
           [
             "My reports",
-            all.filter((i) => i.reporter.includes("Community")).length,
+            all.filter(
+                (i) =>
+                  (state.user && i.reporterUserId === state.user.id) ||
+                  (state.user && i.reporter === state.user.name),
+              ).length,
             "Reports in the shared system",
             "◉",
           ],
@@ -1160,7 +1165,7 @@ function rewardsPage() {
       : mode === "sandbox"
         ? "<strong>AT Sandbox mode.</strong> Verified reports dispatch through Africa’s Talking Sandbox; airtime lands in the simulator, not on a real handset."
         : "<strong>Simulator mode.</strong> Rewards are recorded for demonstration only; no airtime was transferred.";
-  return `${pageHead("Community rewards", "Airtime is sent automatically to the reporter when their incident is verified.", can && incidents().some((i) => i.status === "VERIFIED") ? '<button class="btn btn-primary" data-action="reward">◇ Record review</button>' : "")}<div class="offline-banner">${banner}</div>${stats(
+  return `${pageHead("Community rewards", "Airtime goes to whoever reported the incident — community member, guest, guide, or staff — once it is verified.", can && incidents().some((i) => i.status === "VERIFIED") ? '<button class="btn btn-primary" data-action="reward">◇ Record review</button>' : "")}<div class="offline-banner">${banner}</div>${stats(
     [
       ["Transactions", list.length, "All recorded airtime rewards", "◇"],
       ["Dispatched", sent, "Sent or simulated", "↗"],
@@ -1415,7 +1420,7 @@ function reportModal() {
     .join("");
   modal(
     "Report a safety incident",
-    `${noZones ? '<div class="offline-banner"><strong>No zones configured.</strong> Ask the administrator to set up <code>config/zones.json</code>.</div>' : ""}<form id="report-form"><div class="form-grid"><div class="form-group"><label>Report type *</label><select name="type" class="field" required><option>Dangerous wildlife encounter</option><option>Wildlife near lodge</option><option>Wildlife near settlement</option><option>Dangerous road crossing</option><option>Trail obstruction</option><option>Flooding</option><option>Damaged infrastructure</option><option>Environmental hazard</option><option>General emergency</option><option>Wildlife sighting</option></select></div><div class="form-group"><label>Severity</label><select name="severity" class="field"><option>MEDIUM</option><option>LOW</option><option>HIGH</option><option>CRITICAL</option></select></div><div class="form-group"><label>Park *</label>${parkSelectHTML("park", park).replace("<select ", '<select id="park-select" ')}</div><div class="form-group"><label>Zone *</label><select name="zone" id="zone-select" class="field" required ${noZones ? "disabled" : ""}>${zoneOptions || '<option value="">No zones</option>'}</select></div><div class="form-group"><label>Wildlife species, if known</label><input name="species" class="field" placeholder="e.g. elephant"></div><div class="form-group"><label>Reporter display name</label><input name="reporter" class="field"></div><div class="form-group"><label>Phone for airtime reward</label><input name="reporterPhone" class="field" placeholder="+2567XXXXXXXX" value="${esc(myGuest?.contact || "")}"><span class="helper">Used only to send your airtime if this report is verified.</span></div><div class="form-group full"><label>Description *</label><textarea name="description" class="field" required maxlength="1000" placeholder="What did you observe? Share practical details without approaching wildlife."></textarea><span class="helper">Do not approach animals or enter restricted areas to collect evidence.</span></div><div class="form-group full"><label>Location permission</label><button type="button" class="btn btn-outline btn-small" id="gps-btn">⌖ Use my location</button><span class="helper" id="gps-note">Optional. Uses device GPS only after you grant permission.</span><input type="hidden" name="lat"><input type="hidden" name="lng"></div></div><div class="form-actions"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary" type="submit" ${noZones ? "disabled" : ""}>Save report</button></div></form>`,
+    `${noZones ? '<div class="offline-banner"><strong>No zones configured.</strong> Ask the administrator to set up <code>config/zones.json</code>.</div>' : ""}<form id="report-form"><div class="form-grid"><div class="form-group"><label>Report type *</label><select name="type" class="field" required><option>Dangerous wildlife encounter</option><option>Wildlife near lodge</option><option>Wildlife near settlement</option><option>Dangerous road crossing</option><option>Trail obstruction</option><option>Flooding</option><option>Damaged infrastructure</option><option>Environmental hazard</option><option>General emergency</option><option>Wildlife sighting</option></select></div><div class="form-group"><label>Severity</label><select name="severity" class="field"><option>MEDIUM</option><option>LOW</option><option>HIGH</option><option>CRITICAL</option></select></div><div class="form-group"><label>Park *</label>${parkSelectHTML("park", park).replace("<select ", '<select id="park-select" ')}</div><div class="form-group"><label>Zone *</label><select name="zone" id="zone-select" class="field" required ${noZones ? "disabled" : ""}>${zoneOptions || '<option value="">No zones</option>'}</select></div><div class="form-group"><label>Wildlife species, if known</label><input name="species" class="field" placeholder="e.g. elephant"></div><div class="form-group"><label>Reporter display name</label><input name="reporter" class="field"></div><div class="form-group"><label>Your phone for airtime reward</label><input name="reporterPhone" class="field" placeholder="+2567XXXXXXXX" value="${esc(state.user?.phone || myGuest?.contact || "")}"><span class="helper">Anyone who reports receives airtime when a responder verifies it. Leave blank to use your account phone.</span></div><div class="form-group full"><label>Description *</label><textarea name="description" class="field" required maxlength="1000" placeholder="What did you observe? Share practical details without approaching wildlife."></textarea><span class="helper">Do not approach animals or enter restricted areas to collect evidence.</span></div><div class="form-group full"><label>Location permission</label><button type="button" class="btn btn-outline btn-small" id="gps-btn">⌖ Use my location</button><span class="helper" id="gps-note">Optional. Uses device GPS only after you grant permission.</span><input type="hidden" name="lat"><input type="hidden" name="lng"></div></div><div class="form-actions"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary" type="submit" ${noZones ? "disabled" : ""}>Save report</button></div></form>`,
   );
   $("#park-select").onchange = () => {
     $("#zone-select").innerHTML =

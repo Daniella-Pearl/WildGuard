@@ -59,13 +59,30 @@ after(() => {
   if (dataDir) fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-async function api(pathname, payload = {}, headers = {}) {
+async function api(pathname, payload = {}, headers = {}, session = cookie) {
   const response = await fetch(`${base}${pathname}`, {
     method: "POST",
-    headers: { "content-type": "application/json", cookie, ...headers },
+    headers: { "content-type": "application/json", cookie: session, ...headers },
     body: JSON.stringify(payload),
   });
   return { status: response.status, body: await response.json() };
+}
+
+async function registerAccount(prefix, role, phone = "") {
+  const signUp = await fetch(`${base}/api/auth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      name: `${prefix} ${role}`,
+      email: `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}@example.com`,
+      password: "password123",
+      role,
+      park: "Queen Elizabeth National Park",
+      ...(phone ? { phone } : {}),
+    }),
+  });
+  assert.equal(signUp.status, 200);
+  return String(signUp.headers.get("set-cookie") || "").split(";")[0];
 }
 
 async function snapshot() {
@@ -106,6 +123,68 @@ test("PWA verification automatically records the reporter's airtime reward", asy
   assert.equal(verified.body.reward.phone, "+256755123456");
   assert.equal(verified.body.reward.amount, 5000);
   assert.equal(verified.body.reward.incidentId, incident.id);
+});
+
+test("a community reporter without a guest record is rewarded on their account phone", async () => {
+  const communitySession = await registerAccount(
+    "Musa",
+    "reporter",
+    "0755666777",
+  );
+  const created = await api(
+    "/api/incidents",
+    {
+      type: "Road / trail hazard",
+      severity: "HIGH",
+      park: "Queen Elizabeth National Park",
+      zone: "Mweya",
+      description: "Broken bridge on the community path",
+      reporter: "Musa the scout",
+      channel: "PWA",
+    },
+    {},
+    communitySession,
+  );
+  assert.equal(created.status, 201);
+  assert.ok(created.body.incident.reporterUserId, "reporter account was not linked to the report");
+  assert.equal(created.body.incident.reporterPhone, "+256755666777");
+
+  const verified = await api(`/api/incidents/${created.body.incident.id}/verify`, {
+    actor: "Ranger Kim",
+  });
+  assert.equal(verified.status, 200);
+  assert.equal(verified.body.reward.phone, "+256755666777");
+  assert.equal(verified.body.reward.status, "SIMULATED");
+});
+
+test("a phone typed on the report overrides the account phone", async () => {
+  const communitySession = await registerAccount(
+    "Amina",
+    "reporter",
+    "0744111222",
+  );
+  const created = await api(
+    "/api/incidents",
+    {
+      type: "Wildlife near settlement",
+      severity: "MEDIUM",
+      park: "Queen Elizabeth National Park",
+      zone: "Kasenyi",
+      description: "Buffalo near the community water point",
+      reporter: "Amina the scout",
+      reporterPhone: "0700999888",
+      channel: "PWA",
+    },
+    {},
+    communitySession,
+  );
+  assert.equal(created.status, 201);
+  assert.equal(created.body.incident.reporterPhone, "+256700999888");
+
+  const verified = await api(`/api/incidents/${created.body.incident.id}/verify`, {
+    actor: "Ranger Kim",
+  });
+  assert.equal(verified.body.reward.phone, "+256700999888");
 });
 
 test("re-verifying an incident never creates a second reward", async () => {
@@ -185,7 +264,7 @@ test("USSD staff verification rewards the USSD reporter on their sender number",
 test("all verified reports have exactly one airtime transaction", async () => {
   const state = await snapshot();
   const verified = state.incidents.filter((item) => item.status === "VERIFIED");
-  assert.ok(verified.length >= 4);
+  assert.ok(verified.length >= 6);
   for (const incident of verified) {
     const rewards = state.rewards.filter(
       (item) => item.incidentId === incident.id,

@@ -31,11 +31,13 @@ npm start                     # http://localhost:3000
 
 When an incident is **verified** from any channel (web dashboard, USSD staff
 menu, or `VERIFY <id>` SMS), WildGuard automatically sends one UGX airtime
-reward to the reporter:
+reward to whoever submitted the report — a community member, guest, guide, or
+staff member:
 
 - The reporter's phone is taken from the report's **Phone for airtime reward**
-  field (pre-filled for signed-in guests), the USSD/SMS sender number, or the
-  registered guest's contact when the reporter name/room matches a guest.
+  field, the signed-in account's phone (captured at registration), the USSD/SMS
+  sender number, or — as a last resort for older reports — the registered
+  guest's contact when the reporter name/room matches a guest.
 - `AT_AIRTIME_REWARD_AMOUNT` (default `5000`) sets the UGX amount.
 - Exactly **one** reward is created per incident, even if verification is
   attempted twice. Records and status live on the **Rewards** page.
